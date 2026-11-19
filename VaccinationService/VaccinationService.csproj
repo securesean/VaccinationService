@@ -5,7 +5,7 @@
     <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
     <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
     <ProjectGuid>{F5936CFC-1EFD-4131-BF7E-6D811FD1B97D}</ProjectGuid>
-    <OutputType>WinExe</OutputType>
+    <OutputType>Exe</OutputType>
     <RootNamespace>VaccinationService</RootNamespace>
     <AssemblyName>VaccinationService</AssemblyName>
     <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
@@ -45,7 +45,21 @@
     <Reference Include="System.Xml" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\VaccinationCommon\VaccinationCommon.csproj">
+      <Project>{A1E7B420-8F3C-4D91-B2A5-110C4F8D2E10}</Project>
+      <Name>VaccinationCommon</Name>
+    </ProjectReference>
+    <ProjectReference Include="..\GoatExe\GoatExe.csproj">
+      <Project>{8C543CDE-2DDE-45FE-BD7B-4D519AF0EDD8}</Project>
+      <Name>GoatExe</Name>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+    </ProjectReference>
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="DecoyFileManager.cs" />
     <Compile Include="Helper.cs" />
+    <Compile Include="KillerInvestigator.cs" />
+    <Compile Include="NamedPipeNotificationServer.cs" />
     <Compile Include="ProjectInstaller.cs">
       <SubType>Component</SubType>
     </Compile>
@@ -60,6 +74,7 @@
     </Compile>
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
+    <Compile Include="UserSessionLauncher.cs" />
   </ItemGroup>
   <ItemGroup>
     <None Include="App.config" />
@@ -70,4 +85,7 @@
     </EmbeddedResource>
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+  <Target Name="CopyGoatTemplate" AfterTargets="Build">
+    <Copy SourceFiles="..\GoatExe\bin\$(Configuration)\GoatExe.exe" DestinationFolder="$(OutputPath)" SkipUnchangedFiles="true" Condition="Exists('..\GoatExe\bin\$(Configuration)\GoatExe.exe')" />
+  </Target>
 </Project>

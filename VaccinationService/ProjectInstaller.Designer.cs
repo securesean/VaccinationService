@@ -1,17 +1,12 @@
-﻿
+﻿using System.ServiceProcess;
+using VaccinationCommon;
+
 namespace VaccinationService
 {
     partial class ProjectInstaller
     {
-        /// <summary>
-        /// Required designer variable.
-        /// </summary>
         private System.ComponentModel.IContainer components = null;
 
-        /// <summary> 
-        /// Clean up any resources being used.
-        /// </summary>
-        /// <param name="disposing">true if managed resources should be disposed; otherwise, false.</param>
         protected override void Dispose(bool disposing)
         {
             if (disposing && (components != null))
@@ -23,10 +18,6 @@ namespace VaccinationService
 
         #region Component Designer generated code
 
-        /// <summary>
-        /// Required method for Designer support - do not modify
-        /// the contents of this method with the code editor.
-        /// </summary>
         private void InitializeComponent()
         {
             this.serviceProcessInstaller1 = new System.ServiceProcess.ServiceProcessInstaller();
@@ -41,16 +32,16 @@ namespace VaccinationService
             // 
             // serviceInstaller1
             // 
-            this.serviceInstaller1.Description = "Deploys and monitors process and services that will trigger Malware evasion code";
-            this.serviceInstaller1.DisplayName = "Vaccination Service";
-            this.serviceInstaller1.ServiceName = "VacService";
+            this.serviceInstaller1.Description = "Deploys and monitors decoy analysis processes and sandbox artifacts to deter malware execution and alert on tampering.";
+            this.serviceInstaller1.DisplayName = VaccinePaths.ServiceDisplayName;
+            this.serviceInstaller1.ServiceName = VaccinePaths.ServiceName;
+            this.serviceInstaller1.StartType = ServiceStartMode.Automatic;
             // 
             // ProjectInstaller
             // 
             this.Installers.AddRange(new System.Configuration.Install.Installer[] {
             this.serviceProcessInstaller1,
             this.serviceInstaller1});
-
         }
 
         #endregion
