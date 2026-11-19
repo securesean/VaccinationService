@@ -239,47 +239,53 @@ namespace VaccinationService
 
         private NamedPipeServerStream CreateSecuredPipeServer()
         {
-            try
+            // Apply cross-session PipeSecurity when running as LocalSystem / non-interactive service
+            // so Session 1 user-land VaccinationNotifier instances can connect without Access Denied.
+            bool needsCrossSessionAcl = !Environment.UserInteractive || (WindowsIdentity.GetCurrent()?.IsSystem ?? false);
+
+            if (needsCrossSessionAcl)
             {
-                var pipeSecurity = new PipeSecurity();
+                try
+                {
+                    var pipeSecurity = new PipeSecurity();
 
-                // SYSTEM & Administrators get FullControl
-                pipeSecurity.AddAccessRule(new PipeAccessRule(
-                    new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
-                    PipeAccessRights.FullControl,
-                    AccessControlType.Allow));
+                    pipeSecurity.AddAccessRule(new PipeAccessRule(
+                        new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                        PipeAccessRights.FullControl,
+                        AccessControlType.Allow));
 
-                pipeSecurity.AddAccessRule(new PipeAccessRule(
-                    new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
-                    PipeAccessRights.FullControl,
-                    AccessControlType.Allow));
+                    pipeSecurity.AddAccessRule(new PipeAccessRule(
+                        new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+                        PipeAccessRights.FullControl,
+                        AccessControlType.Allow));
 
-                // Authenticated interactive users can connect and read/write messages
-                pipeSecurity.AddAccessRule(new PipeAccessRule(
-                    new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
-                    PipeAccessRights.ReadWrite,
-                    AccessControlType.Allow));
+                    pipeSecurity.AddAccessRule(new PipeAccessRule(
+                        new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
+                        PipeAccessRights.ReadWrite,
+                        AccessControlType.Allow));
 
-                return new NamedPipeServerStream(
-                    _pipeName,
-                    PipeDirection.InOut,
-                    NamedPipeServerStream.MaxAllowedServerInstances,
-                    PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous,
-                    4096,
-                    4096,
-                    pipeSecurity);
+                    return new NamedPipeServerStream(
+                        _pipeName,
+                        PipeDirection.InOut,
+                        NamedPipeServerStream.MaxAllowedServerInstances,
+                        PipeTransmissionMode.Byte,
+                        PipeOptions.Asynchronous,
+                        4096,
+                        4096,
+                        pipeSecurity);
+                }
+                catch (Exception ex)
+                {
+                    Helper.WriteToLog($"Could not apply custom PipeSecurity ({ex.Message}); using default DACL.", "WARN");
+                }
             }
-            catch
-            {
-                // Fallback when running non-elevated in interactive test mode
-                return new NamedPipeServerStream(
-                    _pipeName,
-                    PipeDirection.InOut,
-                    NamedPipeServerStream.MaxAllowedServerInstances,
-                    PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous);
-            }
+
+            return new NamedPipeServerStream(
+                _pipeName,
+                PipeDirection.InOut,
+                NamedPipeServerStream.MaxAllowedServerInstances,
+                PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous);
         }
 
         public void Dispose()

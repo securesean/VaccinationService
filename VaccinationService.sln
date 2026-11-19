@@ -13,6 +13,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VaccinationCommon", "Vaccin
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VaccinationNotifier", "VaccinationNotifier\VaccinationNotifier.csproj", "{B2F8C531-9A4D-4E02-C3B6-221D5A9E3F21}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VaccinationService.Tests", "VaccinationService.Tests\VaccinationService.Tests.csproj", "{C3A9D642-0B5E-4F13-D4C7-332E6B0F4A32}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -39,6 +41,10 @@ Global
 		{B2F8C531-9A4D-4E02-C3B6-221D5A9E3F21}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{B2F8C531-9A4D-4E02-C3B6-221D5A9E3F21}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{B2F8C531-9A4D-4E02-C3B6-221D5A9E3F21}.Release|Any CPU.Build.0 = Release|Any CPU
+		{C3A9D642-0B5E-4F13-D4C7-332E6B0F4A32}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{C3A9D642-0B5E-4F13-D4C7-332E6B0F4A32}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{C3A9D642-0B5E-4F13-D4C7-332E6B0F4A32}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{C3A9D642-0B5E-4F13-D4C7-332E6B0F4A32}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

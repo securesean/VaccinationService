@@ -44,6 +44,12 @@
     <Reference Include="System.Xml" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\VaccinationCommon\VaccinationCommon.csproj">
+      <Project>{A1E7B420-8F3C-4D91-B2A5-110C4F8D2E10}</Project>
+      <Name>VaccinationCommon</Name>
+    </ProjectReference>
+  </ItemGroup>
+  <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>
