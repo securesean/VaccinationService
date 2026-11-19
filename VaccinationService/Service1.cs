@@ -3,8 +3,9 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Management;
+using System.Runtime.InteropServices;
 using System.ServiceProcess;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Timers;
@@ -882,6 +883,37 @@ namespace VaccinationService
             catch { }
         }
 
+        private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, int dwProcessId);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        private static string TryGetProcessImagePath(int pid)
+        {
+            IntPtr handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if (handle == IntPtr.Zero)
+                return null;
+
+            try
+            {
+                var sb = new StringBuilder(1024);
+                uint size = (uint)sb.Capacity;
+                return QueryFullProcessImageNameW(handle, 0, sb, ref size) ? sb.ToString() : null;
+            }
+            finally
+            {
+                CloseHandle(handle);
+            }
+        }
+
         private static void KillOrphanedGoatsInBinariesDir(string binariesDir)
         {
             if (string.IsNullOrWhiteSpace(binariesDir) || !Directory.Exists(binariesDir))
@@ -891,29 +923,25 @@ namespace VaccinationService
 
             try
             {
-                using (var searcher = new ManagementObjectSearcher("SELECT ProcessId, ExecutablePath FROM Win32_Process"))
-                using (var results = searcher.Get())
+                foreach (var proc in Process.GetProcesses())
                 {
-                    foreach (ManagementObject mo in results)
+                    try
                     {
-                        try
-                        {
-                            string execPath = mo["ExecutablePath"] as string;
-                            if (string.IsNullOrEmpty(execPath))
-                                continue;
+                        string execPath = TryGetProcessImagePath(proc.Id);
+                        if (string.IsNullOrEmpty(execPath))
+                            continue;
 
-                            if (execPath.StartsWith(normalizedDir, StringComparison.OrdinalIgnoreCase))
-                            {
-                                int pid = Convert.ToInt32(mo["ProcessId"]);
-                                using (var proc = Process.GetProcessById(pid))
-                                {
-                                    Helper.WriteToLog($"Cleaning up orphaned decoy process '{execPath}' (PID {pid}).");
-                                    proc.Kill();
-                                    proc.WaitForExit(2000);
-                                }
-                            }
+                        if (execPath.StartsWith(normalizedDir, StringComparison.OrdinalIgnoreCase))
+                        {
+                            Helper.WriteToLog($"Cleaning up orphaned decoy process '{execPath}' (PID {proc.Id}).");
+                            proc.Kill();
+                            proc.WaitForExit(2000);
                         }
-                        catch { }
+                    }
+                    catch { }
+                    finally
+                    {
+                        try { proc.Dispose(); } catch { }
                     }
                 }
             }
@@ -991,7 +1019,16 @@ namespace VaccinationService
         protected override void OnStart(string[] args)
         {
             Helper.WriteToLog("Vaccination Service OnStart invoked by SCM.");
-            RealStart(args);
+            try
+            {
+                RequestAdditionalTime(30000);
+                RealStart(args);
+            }
+            catch (Exception ex)
+            {
+                Helper.WriteToLog($"FATAL error in OnStart: {ex}", "ERROR");
+                throw;
+            }
         }
 
         protected override void OnStop()

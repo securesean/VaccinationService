@@ -71,7 +71,17 @@ sc.exe description VaccinationService "Deploys and monitors decoy analysis proce
 sc.exe failure VaccinationService reset= 86400 actions= restart/5000/restart/10000/restart/30000 | Out-Null
 
 Write-Host "Starting VaccinationService..."
-Start-Service -Name "VaccinationService"
+try {
+    Start-Service -Name "VaccinationService"
+}
+catch {
+    Write-Warning "Failed to start VaccinationService. Recent service log entries:"
+    $todayLog = Join-Path $env:ProgramData ("VaccinationService\Logs\ServiceLog_{0:yyyy-MM-dd}.txt" -f (Get-Date))
+    if (Test-Path $todayLog) {
+        Get-Content $todayLog -Tail 30 | ForEach-Object { Write-Host "  $_" }
+    }
+    throw
+}
 
 # Configure and launch user-land Toast Notifier
 $notifierExe = Join-Path $InstallDir "VaccinationNotifier.exe"

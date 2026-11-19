@@ -9,6 +9,7 @@
     <RootNamespace>VaccinationService</RootNamespace>
     <AssemblyName>VaccinationService</AssemblyName>
     <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+    <Prefer32Bit>false</Prefer32Bit>
     <FileAlignment>512</FileAlignment>
     <Deterministic>true</Deterministic>
   </PropertyGroup>

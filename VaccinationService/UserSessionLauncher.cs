@@ -94,7 +94,7 @@ namespace VaccinationService
         private static extern bool CreateProcessAsUserW(
             IntPtr hToken,
             string lpApplicationName,
-            string lpCommandLine,
+            StringBuilder lpCommandLine,
             ref SECURITY_ATTRIBUTES lpProcessAttributes,
             ref SECURITY_ATTRIBUTES lpThreadAttributes,
             [MarshalAs(UnmanagedType.Bool)] bool bInheritHandles,
@@ -220,7 +220,7 @@ namespace VaccinationService
                 var procSa = new SECURITY_ATTRIBUTES { nLength = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES)) };
                 var threadSa = new SECURITY_ATTRIBUTES { nLength = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES)) };
 
-                string cmdLine = "\"" + exePath + "\"";
+                var cmdLine = new StringBuilder("\"" + exePath + "\"");
                 uint creationFlags = NORMAL_PRIORITY_CLASS | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW;
 
                 if (!CreateProcessAsUserW(

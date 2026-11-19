@@ -12,7 +12,7 @@ namespace VaccinationService
     /// Records exact caller PID + image name whenever any process invokes TerminateProcess, enabling
     /// instant killer attribution without requiring Sysmon or a kernel driver when running elevated.
     /// </summary>
-    internal sealed class EtwProcessMonitor : IDisposable
+    public sealed class EtwProcessMonitor : IDisposable
     {
         private const string SessionName = "VaccinationService_TerminateAudit";
         private static readonly Guid KernelAuditApiCallsProvider = new Guid("e02a841c-75a3-4fa7-afc8-ae09cf9b7f23");
@@ -34,10 +34,12 @@ namespace VaccinationService
             public DateTime TimestampUtc { get; set; }
         }
 
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         private delegate void EventRecordCallback(IntPtr eventRecord);
 
+        // Verified byte-for-byte against Windows SDK wmistr.h, evntrace.h, and evntcons.h
         [StructLayout(LayoutKind.Sequential)]
-        private struct WNODE_HEADER
+        internal struct WNODE_HEADER
         {
             public uint BufferSize;
             public uint ProviderId;
@@ -49,7 +51,7 @@ namespace VaccinationService
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct EVENT_TRACE_PROPERTIES
+        internal struct EVENT_TRACE_PROPERTIES
         {
             public WNODE_HEADER Wnode;
             public uint BufferSize;
@@ -72,7 +74,7 @@ namespace VaccinationService
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct EVENT_DESCRIPTOR
+        internal struct EVENT_DESCRIPTOR
         {
             public ushort Id;
             public byte Version;
@@ -84,7 +86,7 @@ namespace VaccinationService
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct EVENT_HEADER
+        internal struct EVENT_HEADER
         {
             public ushort Size;
             public ushort HeaderType;
@@ -100,7 +102,7 @@ namespace VaccinationService
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct ETW_BUFFER_CONTEXT
+        internal struct ETW_BUFFER_CONTEXT
         {
             public byte ProcessorNumber;
             public byte Alignment;
@@ -108,7 +110,7 @@ namespace VaccinationService
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct EVENT_RECORD
+        internal struct EVENT_RECORD
         {
             public EVENT_HEADER EventHeader;
             public ETW_BUFFER_CONTEXT BufferContext;
@@ -119,39 +121,39 @@ namespace VaccinationService
             public IntPtr UserContext;
         }
 
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        private struct EVENT_TRACE_LOGFILEW
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct EVENT_TRACE_HEADER
         {
-            [MarshalAs(UnmanagedType.LPWStr)]
-            public string LogFileName;
-            [MarshalAs(UnmanagedType.LPWStr)]
-            public string LoggerName;
-            public long CurrentTime;
-            public uint BuffersRead;
-            public uint ProcessTraceMode;
-            public EVENT_TRACE_HEADER CurrentEvent;
-            public TRACE_LOGFILE_HEADER LogfileHeader;
-            public IntPtr BufferCallback;
-            public uint BufferSize;
-            public uint Filled;
-            public uint EventsLost;
-            public EventRecordCallback EventRecordCallback;
-            public uint IsKernelTrace;
-            public IntPtr Context;
+            public ushort Size;
+            public ushort FieldTypeFlags;
+            public uint Version;
+            public uint ThreadId;
+            public uint ProcessId;
+            public long TimeStamp;
+            public Guid Guid;
+            public ulong ProcessorTime;
         }
 
-        // Fixed-size padding structs matching Win32 EVENT_TRACE_HEADER (48 bytes) and TRACE_LOGFILE_HEADER (272/280 bytes)
-        [StructLayout(LayoutKind.Sequential, Size = 48)]
-        private struct EVENT_TRACE_HEADER { }
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct EVENT_TRACE
+        {
+            public EVENT_TRACE_HEADER Header;
+            public uint InstanceId;
+            public uint ParentInstanceId;
+            public Guid ParentGuid;
+            public IntPtr MofData;
+            public uint MofLength;
+            public uint ClientContext;
+        }
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct SYSTEMTIME
+        internal struct SYSTEMTIME
         {
             public ushort wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, wMilliseconds;
         }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        private struct TIME_ZONE_INFORMATION
+        internal struct TIME_ZONE_INFORMATION
         {
             public int Bias;
             [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
@@ -164,8 +166,8 @@ namespace VaccinationService
             public int DaylightBias;
         }
 
-        [StructLayout(LayoutKind.Sequential)]
-        private struct TRACE_LOGFILE_HEADER
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        internal struct TRACE_LOGFILE_HEADER
         {
             public uint BufferSize;
             public uint Version;
@@ -188,6 +190,27 @@ namespace VaccinationService
             public long StartTime;
             public uint ReservedFlags;
             public uint BuffersLost;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        internal struct EVENT_TRACE_LOGFILEW
+        {
+            [MarshalAs(UnmanagedType.LPWStr)]
+            public string LogFileName;
+            [MarshalAs(UnmanagedType.LPWStr)]
+            public string LoggerName;
+            public long CurrentTime;
+            public uint BuffersRead;
+            public uint ProcessTraceMode;
+            public EVENT_TRACE CurrentEvent;
+            public TRACE_LOGFILE_HEADER LogfileHeader;
+            public IntPtr BufferCallback;
+            public uint BufferSize;
+            public uint Filled;
+            public uint EventsLost;
+            public IntPtr EventRecordCallback;
+            public uint IsKernelTrace;
+            public IntPtr Context;
         }
 
         [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
@@ -226,6 +249,29 @@ namespace VaccinationService
         private volatile bool _running;
 
         public bool IsRunning => _running;
+
+        /// <summary>
+        /// Exposes verified marshaled struct sizes for automated layout regression tests.
+        /// </summary>
+        public static void GetVerifiedStructLayout(
+            out int wnodeSize,
+            out int propsSize,
+            out int eventTraceHeaderSize,
+            out int eventTraceSize,
+            out int logfileHeaderSize,
+            out int logfileSize,
+            out int eventRecordCallbackOffset,
+            out int eventRecordSize)
+        {
+            wnodeSize = Marshal.SizeOf(typeof(WNODE_HEADER));
+            propsSize = Marshal.SizeOf(typeof(EVENT_TRACE_PROPERTIES));
+            eventTraceHeaderSize = Marshal.SizeOf(typeof(EVENT_TRACE_HEADER));
+            eventTraceSize = Marshal.SizeOf(typeof(EVENT_TRACE));
+            logfileHeaderSize = Marshal.SizeOf(typeof(TRACE_LOGFILE_HEADER));
+            logfileSize = Marshal.SizeOf(typeof(EVENT_TRACE_LOGFILEW));
+            eventRecordCallbackOffset = Marshal.OffsetOf(typeof(EVENT_TRACE_LOGFILEW), "EventRecordCallback").ToInt32();
+            eventRecordSize = Marshal.SizeOf(typeof(EVENT_RECORD));
+        }
 
         public void Start()
         {
@@ -275,13 +321,13 @@ namespace VaccinationService
                 {
                     LoggerName = SessionName,
                     ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD,
-                    EventRecordCallback = _callbackDelegate
+                    EventRecordCallback = Marshal.GetFunctionPointerForDelegate(_callbackDelegate)
                 };
 
                 _traceHandle = OpenTraceW(ref logfile);
                 if (_traceHandle == ulong.MaxValue || _traceHandle == 0)
                 {
-                    Helper.WriteToLog("ETW OpenTraceW failed; stopping ETW session.", "WARN");
+                    Helper.WriteToLog($"ETW OpenTraceW failed (Win32 error {Marshal.GetLastWin32Error()}); stopping ETW session.", "WARN");
                     StopSessionByName();
                     return;
                 }
@@ -349,7 +395,6 @@ namespace VaccinationService
                     TimestampUtc = DateTime.UtcNow
                 };
 
-                // Prune old entries occasionally to keep memory bounded
                 if (_recentTerminations.Count > 256)
                 {
                     DateTime cutoff = DateTime.UtcNow.AddMinutes(-2);

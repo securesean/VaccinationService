@@ -64,6 +64,7 @@ namespace VaccinationService.Tests
 
             RunTest("ConfigSerializationRoundTrip", TestConfigRoundTrip);
             RunTest("SecurityHelpersValidation", TestSecurityHelpers);
+            RunTest("EtwStructLayoutMatchesWindowsSdk", TestEtwStructLayout);
             RunTest("VersionAndIconResourceStamping", () => TestVersionAndIconStamping(goatTemplate));
             RunTest("GoatExeStealthWindowImpersonation", () => TestGoatStealthWindow(goatTemplate));
             RunTest("RegistryDecoySafetyAndRollback", TestRegistryDecoyManager);
@@ -102,6 +103,29 @@ namespace VaccinationService.Tests
         {
             if (!string.Equals(expected, actual, StringComparison.Ordinal))
                 throw new Exception($"Assertion failed for {fieldName}: expected '{expected}', got '{actual}'");
+        }
+
+        private static void TestEtwStructLayout()
+        {
+            EtwProcessMonitor.GetVerifiedStructLayout(
+                out int wnodeSize,
+                out int propsSize,
+                out int eventTraceHeaderSize,
+                out int eventTraceSize,
+                out int logfileHeaderSize,
+                out int logfileSize,
+                out int callbackOffset,
+                out int eventRecordSize);
+
+            bool is64 = IntPtr.Size == 8;
+            Assert(wnodeSize == 48, $"WNODE_HEADER expected 48, got {wnodeSize}");
+            Assert(propsSize == 120, $"EVENT_TRACE_PROPERTIES expected 120, got {propsSize}");
+            Assert(eventTraceHeaderSize == 48, $"EVENT_TRACE_HEADER expected 48, got {eventTraceHeaderSize}");
+            Assert(eventTraceSize == 88, $"EVENT_TRACE expected 88, got {eventTraceSize}");
+            Assert(logfileHeaderSize == (is64 ? 280 : 272), $"TRACE_LOGFILE_HEADER expected {(is64 ? 280 : 272)}, got {logfileHeaderSize}");
+            Assert(logfileSize == (is64 ? 440 : 416), $"EVENT_TRACE_LOGFILEW expected {(is64 ? 440 : 416)}, got {logfileSize}");
+            Assert(callbackOffset == (is64 ? 424 : 400), $"EventRecordCallback offset expected {(is64 ? 424 : 400)}, got {callbackOffset}");
+            Assert(eventRecordSize == (is64 ? 112 : 104), $"EVENT_RECORD expected {(is64 ? 112 : 104)}, got {eventRecordSize}");
         }
 
         private static void TestConfigRoundTrip()
