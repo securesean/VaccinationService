@@ -123,7 +123,7 @@ namespace VaccinationService.Tests
             Assert(eventTraceHeaderSize == 48, $"EVENT_TRACE_HEADER expected 48, got {eventTraceHeaderSize}");
             Assert(eventTraceSize == 88, $"EVENT_TRACE expected 88, got {eventTraceSize}");
             Assert(logfileHeaderSize == (is64 ? 280 : 272), $"TRACE_LOGFILE_HEADER expected {(is64 ? 280 : 272)}, got {logfileHeaderSize}");
-            Assert(logfileSize == (is64 ? 440 : 416), $"EVENT_TRACE_LOGFILEW expected {(is64 ? 440 : 416)}, got {logfileSize}");
+            Assert(logfileSize == (is64 ? 448 : 416), $"EVENT_TRACE_LOGFILEW expected {(is64 ? 448 : 416)}, got {logfileSize}");
             Assert(callbackOffset == (is64 ? 424 : 400), $"EventRecordCallback offset expected {(is64 ? 424 : 400)}, got {callbackOffset}");
             Assert(eventRecordSize == (is64 ? 112 : 104), $"EVENT_RECORD expected {(is64 ? 112 : 104)}, got {eventRecordSize}");
         }

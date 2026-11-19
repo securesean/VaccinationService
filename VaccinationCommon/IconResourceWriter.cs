@@ -43,38 +43,45 @@ namespace VaccinationCommon
             byte[] iconDib = BuildBadgeIconDib32(r, g, b, labelSeed);
             byte[] groupIconDir = BuildGroupIconDir((uint)iconDib.Length, 1);
 
-            IntPtr hUpdate = BeginUpdateResourceW(targetExePath, false);
-            if (hUpdate == IntPtr.Zero)
+            for (int attempt = 0; attempt < 4; attempt++)
             {
-                throw new Win32Exception(Marshal.GetLastWin32Error(),
-                    $"BeginUpdateResourceW failed while stamping icon on '{targetExePath}'.");
-            }
-
-            bool committed = false;
-            try
-            {
-                if (!UpdateResourceW(hUpdate, RT_ICON, ICON_ID, LangEnglishUs, iconDib, (uint)iconDib.Length))
+                IntPtr hUpdate = BeginUpdateResourceW(targetExePath, false);
+                if (hUpdate == IntPtr.Zero)
                 {
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "UpdateResourceW(RT_ICON) failed.");
+                    if (attempt < 3) { System.Threading.Thread.Sleep(50); continue; }
+                    throw new Win32Exception(Marshal.GetLastWin32Error(),
+                        $"BeginUpdateResourceW failed while stamping icon on '{targetExePath}'.");
                 }
 
-                if (!UpdateResourceW(hUpdate, RT_GROUP_ICON, ICON_ID, LangEnglishUs, groupIconDir, (uint)groupIconDir.Length))
+                bool committed = false;
+                try
                 {
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "UpdateResourceW(RT_GROUP_ICON) failed.");
-                }
+                    if (!UpdateResourceW(hUpdate, RT_ICON, ICON_ID, LangEnglishUs, iconDib, (uint)iconDib.Length))
+                    {
+                        throw new Win32Exception(Marshal.GetLastWin32Error(), "UpdateResourceW(RT_ICON) failed.");
+                    }
 
-                if (!EndUpdateResourceW(hUpdate, false))
-                {
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "EndUpdateResourceW failed while stamping icon.");
-                }
+                    if (!UpdateResourceW(hUpdate, RT_GROUP_ICON, ICON_ID, LangEnglishUs, groupIconDir, (uint)groupIconDir.Length))
+                    {
+                        throw new Win32Exception(Marshal.GetLastWin32Error(), "UpdateResourceW(RT_GROUP_ICON) failed.");
+                    }
 
-                committed = true;
-            }
-            finally
-            {
-                if (!committed)
+                    if (!EndUpdateResourceW(hUpdate, false))
+                    {
+                        int err = Marshal.GetLastWin32Error();
+                        if (attempt < 3) { System.Threading.Thread.Sleep(50); continue; }
+                        throw new Win32Exception(err, "EndUpdateResourceW failed while stamping icon.");
+                    }
+
+                    committed = true;
+                    return;
+                }
+                finally
                 {
-                    EndUpdateResourceW(hUpdate, true);
+                    if (!committed)
+                    {
+                        EndUpdateResourceW(hUpdate, true);
+                    }
                 }
             }
         }
