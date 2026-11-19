@@ -1,0 +1,33 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 16
+VisualStudioVersion = 16.0.31321.278
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{911E67C6-3D85-4FCE-B560-20A9C3E3FF48}") = "VaccinationService", "VaccinationService\bin\Release\VaccinationService.exe", "{596708F9-AE86-45A9-B49E-52C72AEA5C29}"
+	ProjectSection(DebuggerProjectSystem) = preProject
+		PortSupplier = 00000000-0000-0000-0000-000000000000
+		Executable = C:\Users\seanp\OneDrive\Code\C#\VaccinationService\VaccinationService\bin\Release\VaccinationService.exe
+		RemoteMachine = XPSTAU
+		StartingDirectory = C:\Users\seanp\OneDrive\Code\C#\VaccinationService\VaccinationService\bin\Release
+		Environment = Default
+		LaunchingEngine = 00000000-0000-0000-0000-000000000000
+		UseLegacyDebugEngines = No
+		LaunchSQLEngine = No
+		AttachLaunchAction = No
+		IORedirection = Auto
+	EndProjectSection
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Release|x86 = Release|x86
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{596708F9-AE86-45A9-B49E-52C72AEA5C29}.Release|x86.ActiveCfg = Release|x86
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {61F8F6EF-5211-4190-A9A8-905001D9A25D}
+	EndGlobalSection
+EndGlobal

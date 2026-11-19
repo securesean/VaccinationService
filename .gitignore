@@ -1,0 +1,19 @@
+## Visual Studio / .NET
+.vs/
+[Bb]in/
+[Oo]bj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.cache
+*.log
+*.pdb
+*.tmp
+packages/
+TestResults/
+Debug/
+Release/
+x64/
+x86/
+.vscode/
