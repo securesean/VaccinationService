@@ -129,5 +129,21 @@ namespace VaccinationCommon
 
             return trimmed;
         }
+
+        /// <summary>
+        /// Validates an optional single-segment relative subdirectory name (e.g. "Wireshark").
+        /// Returns null if empty; throws if path traversal or separators are present.
+        /// </summary>
+        public static string ValidateSubdirectoryName(string subdirectory)
+        {
+            if (string.IsNullOrWhiteSpace(subdirectory))
+                return null;
+
+            string trimmed = subdirectory.Trim();
+            if (trimmed.Contains("\\") || trimmed.Contains("/") || trimmed.Contains("..") || trimmed.Contains(":"))
+                throw new ArgumentException($"Invalid subdirectory name '{subdirectory}': must be a single relative folder name.", nameof(subdirectory));
+
+            return trimmed;
+        }
     }
 }

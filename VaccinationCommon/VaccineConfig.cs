@@ -16,35 +16,77 @@ namespace VaccinationCommon
         [DataMember(Order = 2)]
         public bool Enabled { get; set; } = true;
 
+        /// <summary>
+        /// Optional realistic subdirectory under BinariesDirectory (e.g. "Wireshark" -> Binaries\Wireshark\Wireshark.exe).
+        /// Single-segment relative name only; never writes outside BinariesDirectory.
+        /// </summary>
         [DataMember(Order = 3)]
-        public string WindowTitle { get; set; }
+        public string Subdirectory { get; set; }
 
         [DataMember(Order = 4)]
-        public string WindowClass { get; set; }
+        public string WindowTitle { get; set; }
 
         [DataMember(Order = 5)]
-        public string FileDescription { get; set; }
+        public string WindowClass { get; set; }
 
         [DataMember(Order = 6)]
-        public string ProductName { get; set; }
+        public string FileDescription { get; set; }
 
         [DataMember(Order = 7)]
-        public string CompanyName { get; set; }
+        public string ProductName { get; set; }
 
         [DataMember(Order = 8)]
-        public string FileVersion { get; set; }
+        public string CompanyName { get; set; }
 
         [DataMember(Order = 9)]
-        public string ProductVersion { get; set; }
+        public string FileVersion { get; set; }
 
         [DataMember(Order = 10)]
-        public string OriginalFilename { get; set; }
+        public string ProductVersion { get; set; }
 
         [DataMember(Order = 11)]
-        public string InternalName { get; set; }
+        public string OriginalFilename { get; set; }
 
         [DataMember(Order = 12)]
+        public string InternalName { get; set; }
+
+        [DataMember(Order = 13)]
         public string LegalCopyright { get; set; }
+
+        /// <summary>
+        /// Optional hex RGB color (e.g. "#1679A7") used to stamp a distinct embedded PE RT_GROUP_ICON resource.
+        /// </summary>
+        [DataMember(Order = 14)]
+        public string IconAccentHex { get; set; }
+    }
+
+    [DataContract]
+    public class DecoyRegistryEntry
+    {
+        [DataMember(Order = 1)]
+        public string Hive { get; set; } = "HKLM";
+
+        [DataMember(Order = 2)]
+        public string SubKey { get; set; }
+
+        [DataMember(Order = 3)]
+        public string ValueName { get; set; }
+
+        [DataMember(Order = 4)]
+        public string ValueData { get; set; }
+    }
+
+    [DataContract]
+    public class DummyPortEntry
+    {
+        [DataMember(Order = 1)]
+        public int Port { get; set; }
+
+        [DataMember(Order = 2)]
+        public string Label { get; set; }
+
+        [DataMember(Order = 3)]
+        public bool Enabled { get; set; } = true;
     }
 
     [DataContract]
@@ -80,6 +122,47 @@ namespace VaccinationCommon
         [DataMember(Order = 10)]
         public List<GoatProfile> Goats { get; set; } = new List<GoatProfile>();
 
+        // --- Extended Sandbox / Canary Defenses ---
+
+        [DataMember(Order = 11)]
+        public bool EnableDecoyRegistryKeys { get; set; } = true;
+
+        [DataMember(Order = 12)]
+        public List<DecoyRegistryEntry> DecoyRegistryKeys { get; set; } = new List<DecoyRegistryEntry>();
+
+        [DataMember(Order = 13)]
+        public bool EnableDecoyMutexes { get; set; } = true;
+
+        [DataMember(Order = 14)]
+        public List<string> DecoyMutexes { get; set; } = new List<string>();
+
+        [DataMember(Order = 15)]
+        public bool EnableDecoyPipes { get; set; } = true;
+
+        [DataMember(Order = 16)]
+        public List<string> DecoyPipes { get; set; } = new List<string>();
+
+        [DataMember(Order = 17)]
+        public bool EnableHoneyFiles { get; set; } = true;
+
+        [DataMember(Order = 18)]
+        public bool EnableHoneyFileSacl { get; set; } = false;
+
+        [DataMember(Order = 19)]
+        public List<string> HoneyFileDirectories { get; set; } = new List<string>();
+
+        [DataMember(Order = 20)]
+        public List<string> HoneyFileNames { get; set; } = new List<string>();
+
+        [DataMember(Order = 21)]
+        public bool EnableDummyPorts { get; set; } = true;
+
+        [DataMember(Order = 22)]
+        public List<DummyPortEntry> DummyPorts { get; set; } = new List<DummyPortEntry>();
+
+        [DataMember(Order = 23)]
+        public bool EnableEtwKillerMonitor { get; set; } = true;
+
         public static VaccineConfig CreateDefault()
         {
             return new VaccineConfig
@@ -98,11 +181,71 @@ namespace VaccinationCommon
                     @"C:\INTERNAL\__empty",
                     @"C:\a\b\c\d.txt"
                 },
+                EnableDecoyRegistryKeys = true,
+                DecoyRegistryKeys = new List<DecoyRegistryEntry>
+                {
+                    // Benign software presence keys checked by malware (never hardware/Disk\Enum keys!)
+                    new DecoyRegistryEntry
+                    {
+                        Hive = "HKLM",
+                        SubKey = @"SOFTWARE\Oracle\VirtualBox Guest Additions",
+                        ValueName = "Version",
+                        ValueData = "7.0.14"
+                    },
+                    new DecoyRegistryEntry
+                    {
+                        Hive = "HKLM",
+                        SubKey = @"SOFTWARE\VMware, Inc.\VMware Tools",
+                        ValueName = "InstallPath",
+                        ValueData = @"C:\ProgramData\VaccinationService\Binaries\VMwareTools\"
+                    },
+                    new DecoyRegistryEntry
+                    {
+                        Hive = "HKLM",
+                        SubKey = @"SOFTWARE\Wine",
+                        ValueName = "Version",
+                        ValueData = "9.0"
+                    }
+                },
+                EnableDecoyMutexes = true,
+                DecoyMutexes = new List<string>
+                {
+                    @"Global\ProcmonExternalLoggerMutex",
+                    @"Global\VBoxTrayIPC",
+                    @"Global\Sandboxie_SingleInstanceMutex_Control"
+                },
+                EnableDecoyPipes = true,
+                DecoyPipes = new List<string>
+                {
+                    "cuckoo",
+                    "VBoxMiniRdDN"
+                },
+                EnableHoneyFiles = true,
+                EnableHoneyFileSacl = false,
+                HoneyFileDirectories = new List<string>
+                {
+                    "%USERPROFILE%\\Documents",
+                    "%PUBLIC%\\Documents"
+                },
+                HoneyFileNames = new List<string>
+                {
+                    "!_00_canary_budget.docx",
+                    "!_00_canary_statement.pdf",
+                    "!_00_canary_ledger.xlsx"
+                },
+                EnableDummyPorts = true,
+                DummyPorts = new List<DummyPortEntry>
+                {
+                    new DummyPortEntry { Port = 2042, Label = "Cuckoo Sandbox Agent", Enabled = true },
+                    new DummyPortEntry { Port = 8888, Label = "Fiddler Proxy", Enabled = false }
+                },
+                EnableEtwKillerMonitor = true,
                 Goats = new List<GoatProfile>
                 {
                     new GoatProfile
                     {
                         ExecutableName = "Wireshark.exe",
+                        Subdirectory = "Wireshark",
                         Enabled = true,
                         WindowTitle = "The Wireshark Network Analyzer",
                         WindowClass = "Qt5QWindowIcon",
@@ -113,11 +256,13 @@ namespace VaccinationCommon
                         ProductVersion = "4.2.5",
                         OriginalFilename = "Wireshark.exe",
                         InternalName = "Wireshark",
-                        LegalCopyright = "Copyright © 1998-2024 Gerald Combs and contributors."
+                        LegalCopyright = "Copyright © 1998-2024 Gerald Combs and contributors.",
+                        IconAccentHex = "#1679A7"
                     },
                     new GoatProfile
                     {
                         ExecutableName = "ollydbg.exe",
+                        Subdirectory = "OllyDbg",
                         Enabled = true,
                         WindowTitle = "OllyDbg",
                         WindowClass = "OLLYDBG",
@@ -128,11 +273,13 @@ namespace VaccinationCommon
                         ProductVersion = "2.01",
                         OriginalFilename = "ollydbg.exe",
                         InternalName = "ollydbg",
-                        LegalCopyright = "Copyright © 2000-2013 Oleh Yuschuk"
+                        LegalCopyright = "Copyright © 2000-2013 Oleh Yuschuk",
+                        IconAccentHex = "#C49A00"
                     },
                     new GoatProfile
                     {
                         ExecutableName = "x64dbg.exe",
+                        Subdirectory = "x64dbg",
                         Enabled = true,
                         WindowTitle = "x64dbg",
                         WindowClass = "Qt5QWindowIcon",
@@ -143,11 +290,13 @@ namespace VaccinationCommon
                         ProductVersion = "0.0.1",
                         OriginalFilename = "x64dbg.exe",
                         InternalName = "x64dbg",
-                        LegalCopyright = "Copyright © x64dbg"
+                        LegalCopyright = "Copyright © x64dbg",
+                        IconAccentHex = "#2E6DB4"
                     },
                     new GoatProfile
                     {
                         ExecutableName = "ProcessHacker.exe",
+                        Subdirectory = "ProcessHacker",
                         Enabled = true,
                         WindowTitle = "Process Hacker",
                         WindowClass = "ProcessHacker",
@@ -158,11 +307,13 @@ namespace VaccinationCommon
                         ProductVersion = "2.39",
                         OriginalFilename = "ProcessHacker.exe",
                         InternalName = "ProcessHacker",
-                        LegalCopyright = "Copyright © Process Hacker"
+                        LegalCopyright = "Copyright © Process Hacker",
+                        IconAccentHex = "#1E7F43"
                     },
                     new GoatProfile
                     {
                         ExecutableName = "Procmon.exe",
+                        Subdirectory = "Sysinternals",
                         Enabled = true,
                         WindowTitle = "Process Monitor - Sysinternals: www.sysinternals.com",
                         WindowClass = "PROCMON_WINDOW_CLASS",
@@ -173,11 +324,13 @@ namespace VaccinationCommon
                         ProductVersion = "3.96",
                         OriginalFilename = "Procmon.exe",
                         InternalName = "Procmon",
-                        LegalCopyright = "Copyright © 1996-2024 Mark Russinovich and Bryce Cogswell"
+                        LegalCopyright = "Copyright © 1996-2024 Mark Russinovich and Bryce Cogswell",
+                        IconAccentHex = "#3A5FCD"
                     },
                     new GoatProfile
                     {
                         ExecutableName = "Fiddler.exe",
+                        Subdirectory = "Fiddler",
                         Enabled = true,
                         WindowTitle = "Progress Telerik Fiddler Web Debugger",
                         WindowClass = "FiddlerMainForm",
@@ -188,11 +341,13 @@ namespace VaccinationCommon
                         ProductVersion = "5.0.20242",
                         OriginalFilename = "Fiddler.exe",
                         InternalName = "Fiddler",
-                        LegalCopyright = "Copyright © 2003-2024 Progress Software Corporation"
+                        LegalCopyright = "Copyright © 2003-2024 Progress Software Corporation",
+                        IconAccentHex = "#5CB85C"
                     },
                     new GoatProfile
                     {
                         ExecutableName = "dumpcap.exe",
+                        Subdirectory = "Wireshark",
                         Enabled = true,
                         WindowTitle = "Dumpcap",
                         WindowClass = "ConsoleWindowClass",
@@ -203,11 +358,13 @@ namespace VaccinationCommon
                         ProductVersion = "4.2.5",
                         OriginalFilename = "dumpcap.exe",
                         InternalName = "dumpcap",
-                        LegalCopyright = "Copyright © 1998-2024 Gerald Combs and contributors."
+                        LegalCopyright = "Copyright © 1998-2024 Gerald Combs and contributors.",
+                        IconAccentHex = "#1679A7"
                     },
                     new GoatProfile
                     {
                         ExecutableName = "ida64.exe",
+                        Subdirectory = "IDA",
                         Enabled = true,
                         WindowTitle = "IDA - Quick start",
                         WindowClass = "Qt5152QWindowIcon",
@@ -218,11 +375,13 @@ namespace VaccinationCommon
                         ProductVersion = "8.3",
                         OriginalFilename = "ida64.exe",
                         InternalName = "ida64",
-                        LegalCopyright = "Copyright © 2023 Hex-Rays SA"
+                        LegalCopyright = "Copyright © 2023 Hex-Rays SA",
+                        IconAccentHex = "#7A42A8"
                     },
                     new GoatProfile
                     {
                         ExecutableName = "HTTPDebuggerUI.exe",
+                        Subdirectory = "HTTPDebugger",
                         Enabled = false,
                         WindowTitle = "HTTP Debugger Pro",
                         WindowClass = "HTTPDebuggerProWindow",
@@ -233,11 +392,13 @@ namespace VaccinationCommon
                         ProductVersion = "9.0",
                         OriginalFilename = "HTTPDebuggerUI.exe",
                         InternalName = "HTTPDebuggerUI",
-                        LegalCopyright = "Copyright © HttpDebugger.com"
+                        LegalCopyright = "Copyright © HttpDebugger.com",
+                        IconAccentHex = "#D9534F"
                     },
                     new GoatProfile
                     {
                         ExecutableName = "VBoxTray.exe",
+                        Subdirectory = "VirtualBox",
                         Enabled = false,
                         WindowTitle = "VBoxTrayToolWnd",
                         WindowClass = "VBoxTrayToolWndClass",
@@ -248,7 +409,8 @@ namespace VaccinationCommon
                         ProductVersion = "7.0.14",
                         OriginalFilename = "VBoxTray.exe",
                         InternalName = "VBoxTray",
-                        LegalCopyright = "Copyright © 2009-2024 Oracle Corporation"
+                        LegalCopyright = "Copyright © 2009-2024 Oracle Corporation",
+                        IconAccentHex = "#2068A8"
                     }
                 }
             };
@@ -311,6 +473,12 @@ namespace VaccinationCommon
                 var config = (VaccineConfig)serializer.ReadObject(ms);
                 if (config.Goats == null) config.Goats = new List<GoatProfile>();
                 if (config.DecoyFiles == null) config.DecoyFiles = new List<string>();
+                if (config.DecoyRegistryKeys == null) config.DecoyRegistryKeys = new List<DecoyRegistryEntry>();
+                if (config.DecoyMutexes == null) config.DecoyMutexes = new List<string>();
+                if (config.DecoyPipes == null) config.DecoyPipes = new List<string>();
+                if (config.HoneyFileDirectories == null) config.HoneyFileDirectories = new List<string>();
+                if (config.HoneyFileNames == null) config.HoneyFileNames = new List<string>();
+                if (config.DummyPorts == null) config.DummyPorts = new List<DummyPortEntry>();
                 if (string.IsNullOrWhiteSpace(config.BinariesDirectory)) config.BinariesDirectory = VaccinePaths.DefaultBinariesPath;
                 if (string.IsNullOrWhiteSpace(config.LogsDirectory)) config.LogsDirectory = VaccinePaths.DefaultLogsPath;
                 if (config.RespawnDelayMs < 250) config.RespawnDelayMs = 250;
