@@ -15,7 +15,6 @@ namespace VaccinationCommon
     {
         private static readonly IntPtr RT_VERSION = new IntPtr(16);
         private static readonly IntPtr VS_VERSION_INFO_ID = new IntPtr(1);
-        private const ushort LangNeutral = 0x0000;
         private const ushort LangEnglishUs = 0x0409;
         private const ushort CodePageUnicode = 0x04B0; // 1200
 
@@ -87,12 +86,6 @@ namespace VaccinationCommon
                     {
                         UpdateResourceW(hUpdate, RT_VERSION, VS_VERSION_INFO_ID, lang, null, 0);
                     }
-                }
-
-                // Always explicitly clear LANG_NEUTRAL just in case enumeration didn't see it
-                if (!existingLanguages.Contains(LangNeutral))
-                {
-                    UpdateResourceW(hUpdate, RT_VERSION, VS_VERSION_INFO_ID, LangNeutral, null, 0);
                 }
 
                 if (!UpdateResourceW(hUpdate, RT_VERSION, VS_VERSION_INFO_ID, LangEnglishUs, versionResource, (uint)versionResource.Length))

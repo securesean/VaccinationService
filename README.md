@@ -2,10 +2,10 @@
 
 **VaccinationService** is a lightweight, unobtrusive Windows defense-in-depth and canary alerting tool inspired by malware anti-analysis and anti-sandbox evasion techniques.
 
-Many malware families check for reverse-engineering, network-sniffing, or sandbox artifacts (such as `Wireshark.exe`, `ollydbg.exe`, `x64dbg.exe`, `Procmon.exe`, `ProcessHacker.exe`, `Fiddler.exe`, `ida64.exe`, or sentinel files like `C:\INTERNAL\__empty`) and immediately self-terminate—or attempt to kill those tools—before deploying their payload. **VaccinationService** leverages this behavior in two ways:
+Many malware families probe for reverse-engineering, network-sniffing, or sandbox artifacts—processes (`Wireshark.exe`, `ollydbg.exe`, `x64dbg.exe`, `Procmon.exe`, `ProcessHacker.exe`, `Fiddler.exe`, `ida64.exe`), window classes, registry keys, mutexes, named pipes, or localhost sandbox ports—and immediately self-terminate (or attempt to kill those tools) before deploying their payload. **VaccinationService** leverages this behavior in two ways:
 
-1. **Deterrence ("Vaccination")**: Deploys lightweight, invisible decoy ("goat") processes that impersonate common analysis tools down to their **executable filename**, **PE file version metadata** (`FileDescription`, `ProductName`, `CompanyName`, `FileVersion`, `OriginalFilename`, etc.), **Win32 Window Title**, and **Win32 Window Class Name**, alongside optional sandbox-indicator decoy files.
-2. **Canary Alerting**: Monitors every decoy process, decoy file, and the service itself in real time. If anything kills a decoy process, tampers with a decoy file, or unexpectedly terminates the service, the companion user-land **VaccinationNotifier** immediately raises a native **Windows Toast Notification**, while the service logs the incident (with best-effort killer lookup via Sysmon Event ID 10) and automatically respawns the decoy.
+1. **Deterrence ("Vaccination")**: Deploys lightweight, invisible decoy ("goat") processes impersonating analysis tools down to their **subdirectory path**, **executable filename**, **PE file version metadata**, **embedded PE icon**, **Win32 Window Title**, and **Win32 Window Class Name**, alongside benign sandbox registry keys, named mutexes, sentinel files, and optional CIS keyboard layout checks.
+2. **Canary Alerting & Attribution**: Monitors every decoy process, decoy file, hidden ransomware honey-file, tripwire named pipe, loopback decoy port, and the service itself in real time. If anything kills a decoy, probes a tripwire pipe/port, tampers with a honey-file, or terminates the service, the companion user-land **VaccinationNotifier** system tray app immediately raises a native **Windows Toast Notification** with caller/killer attribution (via in-service ETW `TerminateProcess`, `GetNamedPipeClientProcessId`, `GetExtendedTcpTable`, Sysmon Event ID `10`, or Security Event ID `4663`).
 
 > **Disclaimer**: VaccinationService is a **pseudo-prevention / early-warning canary layer**, not a replacement for antivirus, EDR, patching, or least-privilege security practices.
 
@@ -19,33 +19,38 @@ Many malware families check for reverse-engineering, network-sniffing, or sandbo
 |                                                                   |
 |  VaccinationService.exe                                           |
 |   ├── Reads vaccines.json                                         |
-|   ├── Copies GoatExe.exe -> %ProgramData%\VaccinationService\     |
-|   │   Binaries\<Target>.exe (ACL-hardened, symlink-checked)       |
-|   ├── Stamps Win32 RT_VERSION PE metadata (VersionResourceWriter) |
-|   ├── Launches goats in active user session via CreateProcessAsUser|
-|   ├── Monitors Process.Exited + Health Timer + FileSystemWatchers |
-|   ├── Queries Sysmon Event ID 10 (optional) for suspected killer  |
-|   └── Broadcasts JSON alerts over \\.\pipe\VaccinationServicePipe |
+|   ├── Deploys decoys to %ProgramData%\VaccinationService\Binaries |
+|   │   \<Subdir>\<Target>.exe (ACL-hardened, symlink-checked)      |
+|   ├── Stamps Win32 RT_VERSION + RT_GROUP_ICON PE resources        |
+|   ├── Launches goats in active user session (CreateProcessAsUser) |
+|   ├── Benign decoy registry keys (strictly blocks Disk\Enum etc.) |
+|   ├── Decoy mutexes + tripwire Named Pipes (client PID lookup)    |
+|   ├── Loopback-only decoy TCP ports (GetExtendedTcpTable PID)     |
+|   ├── Hidden ransomware honey-files (FSW + SHA-256 + opt. SACL)   |
+|   ├── In-service ETW TerminateProcess monitor (+ Sysmon fallback) |
+|   └── Bidirectional Named Pipe IPC (\\.\pipe\VaccinationServicePipe)
 +------------------------------+------------------------------------+
                                |
-              Named Pipe IPC   |  (PipeSecurity: SYSTEM/Admins RW,
-              (JSON lines)     |   AuthenticatedUsers RW)
+     Bidirectional Named Pipe  |  Alerts (Service -> Notifier)
+     (JSON lines, ACL-secured) |  Commands: Pause / Resume / Status
                                v
 +-------------------------------------------------------------------+
 |  Session 1+ (Interactive User Desktop)                            |
 |                                                                   |
-|  VaccinationNotifier.exe (System Tray)                            |
+|  VaccinationNotifier.exe (System Tray / Notification Area Icon)   |
 |   ├── Connects to \\.\pipe\VaccinationServicePipe (auto-reconnect)|
 |   ├── Registers HKCU AppUserModelId (no admin required)           |
 |   ├── Pops native Windows 10/11 Toast Notifications for:          |
-|   │    • GoatKilled (process killed unexpectedly)                 |
-|   │    • DecoyFileTampered (decoy file modified/deleted)          |
-|   │    • Unexpected service disconnect (without ServiceStopping)  |
-|   └── Tray menu: status, test toast, logs, config, autostart      |
+|   │    • GoatKilled (decoy process terminated)                    |
+|   │    • HoneyFileTampered (URGENT ransomware canary modified)    |
+|   │    • DecoyPipeProbed / DecoyPortProbed (caller PID + exe)     |
+|   │    • DecoyFileTampered / Unexpected service disconnect        |
+|   └── Tray menu: Gaming / Anti-Cheat Pause Mode (1h / indefinite),|
+|       Resume, Test Toast, Logs, Config, Start with Windows        |
 |                                                                   |
-|  Decoy Processes (Wireshark.exe, ollydbg.exe, Procmon.exe, ...)   |
+|  Decoy Processes (Wireshark\Wireshark.exe, OllyDbg\ollydbg.exe...)|
 |   ├── Self-contained GoatExe copies (zero non-system DLLs)        |
-|   ├── Stamped PE FileVersionInfo visible to Explorer & Win32 APIs |
+|   ├── Stamped PE FileVersionInfo + distinct embedded PE Icon      |
 |   ├── Stealth top-level Win32 window (exact Class + Title)        |
 |   │    • WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED (0%) |
 |   │    • Off-screen (-32000,-32000), invisible, no Taskbar/AltTab |
@@ -57,33 +62,47 @@ Many malware families check for reverse-engineering, network-sniffing, or sandbo
 
 | Project | Type | Purpose |
 | :--- | :--- | :--- |
-| **VaccinationCommon** | Class Library (`.NET 4.8`) | Shared config (`VaccineConfig`), IPC DTOs (`NotificationEvent`), symlink/ACL `SecurityHelpers`, and pure-C# Win32 `RT_VERSION` PE metadata stamper (`VersionResourceWriter`). |
+| **VaccinationCommon** | Class Library (`.NET 4.8`) | Shared config (`VaccineConfig`), bidirectional IPC DTOs (`NotificationEvent`, `IpcCommand`), symlink/ACL `SecurityHelpers`, pure-C# PE `RT_VERSION` stamper (`VersionResourceWriter`), and PE `RT_ICON`/`RT_GROUP_ICON` stamper (`IconResourceWriter`). |
 | **GoatExe** | WinExe (`.NET 4.8`) | Self-contained, zero-dependency decoy binary. Creates an invisible, off-screen Win32 window with the exact impersonated Window Class and Window Title passed via environment variables, then scrubs those env vars. |
-| **VaccinationService** | Windows Service / Console (`.NET 4.8`) | Orchestrates decoy deployment, PE version stamping, user-session process launching, real-time exit detection, auto-respawn with backoff, decoy file watching, and Named Pipe alert broadcasting. |
-| **VaccinationNotifier** | WinForms Tray App (`.NET 4.8`) | Lightweight user-land companion that connects to `VaccinationService` over Named Pipes and displays native Windows 10/11 Toast Notifications. |
-| **Chupacabra** | Console App (`.NET 4.8`) | Test harness that inspects running decoys (verifying Window Title, Window Class, and PE metadata) and simulates malware terminating them. |
-| **VaccinationService.Tests** | Console Test Runner (`.NET 4.8`) | Automated unit and end-to-end integration test suite. |
+| **VaccinationService** | Windows Service / Console (`.NET 4.8`) | Orchestrates decoy processes, registry/mutex/pipe/port/honey-file decoys, ETW killer attribution, Gaming Mode pause/resume, and bidirectional Named Pipe IPC. |
+| **VaccinationNotifier** | WinForms Tray App (`.NET 4.8`) | User-land system tray companion that displays native Windows 10/11 Toast Notifications and exposes the Gaming / Anti-Cheat Pause Mode menu. |
+| **Chupacabra** | Console App (`.NET 4.8`) | Test harness that inspects active decoys (Window Title, Window Class, PE metadata) and simulates malware killing them. |
+| **VaccinationService.Tests** | Console Test Runner (`.NET 4.8`) | Automated unit and end-to-end integration test suite (9 tests). |
 
 ---
 
-## Features
+## Defense Layers Implemented
 
-- **Deep Process Impersonation**:
-  - **Executable Name**: Each decoy runs as its configured executable name (e.g., `Wireshark.exe`, `ollydbg.exe`, `x64dbg.exe`, `Procmon.exe`, `ProcessHacker.exe`, `Fiddler.exe`, `dumpcap.exe`, `ida64.exe`).
-  - **PE File Metadata (`RT_VERSION`)**: When `GoatExe.exe` is copied, `VersionResourceWriter` uses Win32 `BeginUpdateResourceW` / `UpdateResourceW` / `EndUpdateResourceW` to stamp a standards-compliant `VS_VERSIONINFO` resource (`CompanyName`, `FileDescription`, `ProductName`, `FileVersion`, `ProductVersion`, `OriginalFilename`, `InternalName`, `LegalCopyright`). Both Windows Explorer Details and `GetFileVersionInfo` / `FileVersionInfo` return the impersonated metadata.
-  - **Window Title & Window Class**: Passed cleanly via environment variables (`VAC_WINDOW_TITLE`, `VAC_WINDOW_CLASS`) rather than command-line flags—keeping process command lines clean—and immediately scrubbed from the decoy's environment block after startup. `GoatExe` registers the target Win32 window class and runs a real message pump so `FindWindow`, `EnumWindows`, `GetWindowText`, `GetClassName`, and `IsWindowVisible` all respond accurately at 0% idle CPU without appearing in the taskbar, Alt+Tab, or stealing focus.
-  - **Session 0 -> User Session Launching**: When installed as a `LocalSystem` service, decoys are launched into the active interactive user session via `WTSQueryUserToken` + `CreateProcessAsUserW` (and automatically migrated upon logon via `OnSessionChange`). This ensures user-land malware actually sees the decoy windows *and* has permission to attempt terminating them—triggering canary alerts!
-- **Real-Time Kill & Tamper Alerting**:
-  - Hooks `Process.Exited` (backed by a periodic health timer) for immediate kill detection.
-  - Watches configured sandbox-indicator decoy files (e.g., `C:\INTERNAL\__empty`, `C:\a\b\c\d.txt`) for unexpected modification or deletion.
-  - Detects unexpected `VaccinationService` termination/disconnect (distinguishing graceful `ServiceStopping` shutdown from crashes or forced kills).
-  - Native Windows 10/11 Toast Notifications via WinRT `ToastNotificationManager` with automatic `HKCU` AppUserModelID registration (zero NuGet dependencies, no MSIX packaging required) and tray balloon-tip fallback.
-  - Rate-limited alerts and capped exponential backoff on auto-respawn so kill loops cannot cause fork bombs or toast storms.
-- **Security Hardening**:
-  - Rejects symlinks, junctions, and mount points (`FileAttributes.ReparsePoint`) across ancestor directories and target paths to prevent local privilege escalation ("write-what-where").
-  - Applies restrictive NTFS ACLs (`SYSTEM`/`Administrators` FullControl; `Authenticated Users` ReadAndExecute only) to `%ProgramData%\VaccinationService\Binaries` when running as a service.
-  - Validates executable names against path traversal characters.
-  - Only cleans up decoy files/directories it created and that remain unmodified/empty.
+1. **Deep Process Impersonation (`GoatExe` + `VersionResourceWriter` + `IconResourceWriter`)**
+   - Deployed into realistic subdirectories strictly inside `%ProgramData%\VaccinationService\Binaries\` (e.g., `Binaries\Wireshark\Wireshark.exe`, `Binaries\Sysinternals\Procmon.exe`, `Binaries\OllyDbg\ollydbg.exe`)—never touching `C:\Program Files\...`.
+   - Stamps authentic Win32 `RT_VERSION` (`VS_VERSIONINFO`) metadata and a distinct 32×32 32-bit `RT_ICON` / `RT_GROUP_ICON` resource onto each copy.
+   - Creates a stealth top-level Win32 window (`FindWindow`, `EnumWindows`, `GetWindowText`, `GetClassName`, `IsWindowVisible` all succeed with 0% idle CPU and zero visual footprint) in the active interactive user session via `WTSQueryUserToken` + `CreateProcessAsUserW`.
+2. **Benign Decoy Registry Keys (`RegistryDecoyManager`)**
+   - Creates software-presence keys commonly checked by malware (`HKLM\SOFTWARE\Oracle\VirtualBox Guest Additions`, `HKLM\SOFTWARE\VMware, Inc.\VMware Tools`, `HKLM\SOFTWARE\Wine`) only if absent, and tracks created keys so `CleanUp()` removes only what it created.
+   - Explicitly blocks hardware/driver paths (`SYSTEM\CurrentControlSet\Services\Disk`, `HARDWARE\DESCRIPTION`, `HARDWARE\ACPI`, `SAM`, `SECURITY`) so drivers and legitimate software are never disrupted.
+3. **Decoy Mutexes & Tripwire Named Pipes (`MutexAndPipeDecoyManager`)**
+   - Holds zero-cost mutexes (`Global\ProcmonExternalLoggerMutex`, `Global\VBoxTrayIPC`, `Global\Sandboxie_SingleInstanceMutex_Control`).
+   - Listens on tripwire Named Pipes (`\\.\pipe\cuckoo`, `\\.\pipe\VBoxMiniRdDN`). Any process connecting triggers a Toast alert with the caller's exact PID and image name via Win32 `GetNamedPipeClientProcessId`.
+4. **Ransomware Honey-Files (`HoneyFileManager`)**
+   - Deploys unobtrusive hidden (`FileAttributes.Hidden`) canary documents (`!_00_canary_budget.docx`, `!_00_canary_statement.pdf`, `!_00_canary_ledger.xlsx`) with valid PDF/ZIP magic headers and deterministic SHA-256 hashes into configured folders (`%USERPROFILE%\Documents`, `%PUBLIC%\Documents`).
+   - Monitored in real time via `FileSystemWatcher` + periodic SHA-256 integrity checks.
+   - Optionally applies an **NTFS Audit SACL** (`EnableHoneyFileSacl: true` in `vaccines.json`; requires Object Access auditing enabled) so Windows Security Event ID `4663` attributes the exact offending process. Modified honey-files are preserved on shutdown for forensics while unmodified ones are cleanly removed.
+5. **Loopback-Only Dummy Proxy/Sandbox Ports (`DummyPortListenerManager`)**
+   - Binds strictly on `127.0.0.1` (default: port `2042` Cuckoo Agent; optional `8888` Fiddler Proxy).
+   - Uses `iphlpapi.dll` `GetExtendedTcpTable` to resolve the exact connecting local PID and process name and raises a Toast alert.
+6. **In-Service ETW Killer Attribution (`EtwProcessMonitor` + `KillerInvestigator`)**
+   - Pure-C# real-time ETW trace consumer subscribing to `Microsoft-Windows-Kernel-Audit-API-Calls` (Event ID `6` = `KERNEL_AUDIT_API_TERMINATEPROCESS`) when running elevated/`LocalSystem`—giving instant killer PID + executable attribution **without requiring Sysmon**.
+   - Automatically falls back to Sysmon Event ID `10` (`ProcessAccess` with `PROCESS_TERMINATE`) if ETW is unavailable.
+7. **Gaming / Anti-Cheat Pause Mode (`VaccinationNotifier` System Tray Menu)**
+   - Right-click the shield icon in the Windows system tray (notification area) to choose **Pause for 1 Hour (Gaming / Anti-Cheat Mode)**, **Pause Indefinitely**, or **Resume Protection Now**.
+   - Cleanly stops decoy processes over bidirectional Named Pipe IPC without firing false kill alerts so anti-cheat engines (Vanguard, EAC, BattlEye) or DRM tools run unhindered, while keeping ransomware honey-files active. Automatically resumes when the timer expires.
+8. **Opt-In CIS Keyboard Layout Vaccine (`scripts/Manage-CisKeyboardVaccine.ps1`)**
+   - Because adding a keyboard layout visibly adds an indicator to the taskbar language bar, VaccinationService never modifies layouts automatically. Use the opt-in helper script to check, enable, or remove a CIS layout (`ru-RU`, `uk-UA`, `be-BY`, `kk-KZ`) and verify it via Win32 `GetKeyboardLayoutList`:
+     ```powershell
+     .\scripts\Manage-CisKeyboardVaccine.ps1 -Status
+     .\scripts\Manage-CisKeyboardVaccine.ps1 -Enable -LanguageTag ru-RU
+     .\scripts\Manage-CisKeyboardVaccine.ps1 -Disable -LanguageTag ru-RU
+     ```
 
 ---
 
@@ -91,38 +110,34 @@ Many malware families check for reverse-engineering, network-sniffing, or sandbo
 
 ### Prerequisites
 - Windows 10 or Windows 11
-- Visual Studio 2019/2022/2026 (or Build Tools for Visual Studio) with `.NET Framework 4.8` targeting pack
+- Visual Studio 2019/2022/2026 (or Build Tools) with `.NET Framework 4.8` targeting pack
 - **Zero NuGet dependencies** — builds completely offline!
 
 ### Build the Solution
 ```powershell
 msbuild VaccinationService.sln /t:Build /p:Configuration=Release /v:minimal
 ```
-(Or open `VaccinationService.sln` in Visual Studio and build.)
 
 ### Run the Automated Test Suite
 ```powershell
 .\VaccinationService.Tests\bin\Release\VaccinationService.Tests.exe
 ```
-The test suite verifies config serialization, path/reparse-point security helpers, PE `RT_VERSION` stamping (`FileVersionInfo`), live `GoatExe` stealth window discovery (`FindWindowW` / `GetWindowTextW` / `GetClassNameW` / `WS_EX_TOOLWINDOW`), and full end-to-end service startup, Named Pipe IPC, external process kill alerting, auto-respawn, decoy file tamper alerting, and clean shutdown.
+Verifies config serialization, security/reparse-point validation, PE `RT_VERSION` + `RT_ICON` stamping (`FileVersionInfo` & `ExtractIconExW`), live `GoatExe` stealth window discovery (`FindWindowW` / `WS_EX_TOOLWINDOW`), registry decoy safety guard, decoy mutexes + tripwire pipe PID attribution, honey-file tamper alerting & forensic preservation, loopback port listener, and full end-to-end service kill → IPC alert → auto-respawn → Gaming/Pause Mode → Resume → clean shutdown.
 
 ---
 
 ## Quick Start (Interactive Mode — No Admin Required)
 
-You can try everything immediately without installing a Windows Service:
-
 1. **Start the user-land Toast Notifier** (Terminal 1):
    ```powershell
    .\VaccinationNotifier\bin\Release\VaccinationNotifier.exe
    ```
-   A small shield icon appears in your system tray. Right-click it and choose **Send Test Toast Notification** (or run `VaccinationNotifier.exe --test-toast`) to verify Windows Toast notifications.
+   A shield icon appears in your system tray (green = connected, blue = paused, amber = reconnecting, red = alert). Right-click it and click **Send Test Toast Notification** (or run `VaccinationNotifier.exe --test-toast`).
 
 2. **Start the service in interactive console mode** (Terminal 2):
    ```powershell
    .\VaccinationService\bin\Release\VaccinationService.exe --console
    ```
-   *(Note: If running non-elevated, pass `--config` with a writable `BinariesDirectory` and `EnableDecoyFiles: false`, or run from an elevated prompt so `%ProgramData%\VaccinationService` and `C:\INTERNAL` are writable.)*
 
 3. **Inspect & test kill alerts with Chupacabra** (Terminal 3):
    ```powershell
@@ -133,7 +148,7 @@ You can try everything immediately without installing a Windows Service:
    .\Chupacabra\bin\Release\Chupacabra.exe --target Wireshark.exe
    ```
 
-4. Press `Ctrl+C` in Terminal 2 to stop cleanly and remove all decoy processes and files.
+4. Press `Ctrl+C` in Terminal 2 to stop cleanly and remove all decoy processes, files, and registry keys created during the run.
 
 ---
 
@@ -145,11 +160,6 @@ Run from an **elevated (Administrator) PowerShell prompt** after building in `Re
 .\scripts\Install-VaccinationService.ps1 -Configuration Release
 ```
 
-This script:
-1. Copies `VaccinationService.exe`, `VaccinationCommon.dll`, `GoatExe.exe`, `VaccinationNotifier.exe`, and `Chupacabra.exe` to `C:\Program Files\VaccinationService`.
-2. Creates and starts the `VaccinationService` Windows Service (set to Automatic startup with automatic failure recovery).
-3. Registers `VaccinationNotifier.exe` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` and launches it in your tray.
-
 To uninstall:
 ```powershell
 .\scripts\Uninstall-VaccinationService.ps1 -RemoveData
@@ -159,34 +169,4 @@ To uninstall:
 
 ## Configuration (`vaccines.json`)
 
-On first run, `VaccinationService` generates `C:\ProgramData\VaccinationService\vaccines.json` (or loads a `vaccines.json` placed next to `VaccinationService.exe` / passed via `--config <path>`).
-
-Example entry inside `"Goats"`:
-```json
-{
-  "ExecutableName": "Wireshark.exe",
-  "Enabled": true,
-  "WindowTitle": "The Wireshark Network Analyzer",
-  "WindowClass": "Qt5QWindowIcon",
-  "FileDescription": "Wireshark",
-  "ProductName": "Wireshark",
-  "CompanyName": "The Wireshark developer community",
-  "FileVersion": "4.2.5.0",
-  "ProductVersion": "4.2.5",
-  "OriginalFilename": "Wireshark.exe",
-  "InternalName": "Wireshark",
-  "LegalCopyright": "Copyright © 1998-2024 Gerald Combs and contributors."
-}
-```
-
-Key global settings:
-- `LaunchInUserSession` (`true`): Spawns decoys into the active desktop session so user-land `FindWindow`/`EnumWindows` checks see them and standard-user malware can trigger kill alerts.
-- `AutoRespawnKilledGoats` (`true`): Automatically respawns killed decoys with backoff (`RespawnDelayMs`).
-- `AlertCooldownSeconds` (`10`): Prevents notification flooding if malware kills a decoy in a tight loop.
-- `EnableDecoyFiles` (`true`) & `DecoyFiles`: Creates and watches zero-byte sandbox-sentinel files.
-
----
-
-## Killer Investigation (Optional Sysmon Integration)
-
-Standard Windows user-mode APIs do not record *which* process called `TerminateProcess` on another process. When a decoy is killed, `VaccinationService` automatically queries the `Microsoft-Windows-Sysmon/Operational` event log (if [Sysinternals Sysmon](https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon) is installed and logging Event ID 10 `ProcessAccess` with `PROCESS_TERMINATE` / `0x0001`). If a matching event is found, the suspected killer's executable name and PID are included directly in the Toast notification and service logs.
+On first run, `VaccinationService` generates `C:\ProgramData\VaccinationService\vaccines.json` (or loads a `vaccines.json` next to `VaccinationService.exe` or passed via `--config <path>`). Every defense layer can be toggled independently (`EnableDecoyRegistryKeys`, `EnableDecoyMutexes`, `EnableDecoyPipes`, `EnableDecoyFiles`, `EnableHoneyFiles`, `EnableHoneyFileSacl`, `EnableDummyPorts`, `EnableEtwKillerMonitor`, and per-goat `Enabled`, `Subdirectory`, `IconAccentHex`, `WindowTitle`, `WindowClass`, and PE metadata fields).

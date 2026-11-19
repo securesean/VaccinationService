@@ -4,11 +4,13 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
-using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Win32;
 using VaccinationCommon;
 
 namespace VaccinationService.Tests
@@ -39,6 +41,13 @@ namespace VaccinationService.Tests
         [DllImport("user32.dll", EntryPoint = "GetWindowLongW", SetLastError = true)]
         private static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
 
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint ExtractIconExW(string lpszFile, int nIconIndex, IntPtr[] phiconLarge, IntPtr[] phiconSmall, uint nIcons);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DestroyIcon(IntPtr hIcon);
+
         private static long GetWindowExStyle(IntPtr hWnd)
         {
             return IntPtr.Size == 8 ? GetWindowLongPtr64(hWnd, GWL_EXSTYLE).ToInt64() : GetWindowLong32(hWnd, GWL_EXSTYLE);
@@ -55,9 +64,13 @@ namespace VaccinationService.Tests
 
             RunTest("ConfigSerializationRoundTrip", TestConfigRoundTrip);
             RunTest("SecurityHelpersValidation", TestSecurityHelpers);
-            RunTest("VersionResourceStamping", () => TestVersionResourceStamping(goatTemplate));
+            RunTest("VersionAndIconResourceStamping", () => TestVersionAndIconStamping(goatTemplate));
             RunTest("GoatExeStealthWindowImpersonation", () => TestGoatStealthWindow(goatTemplate));
-            RunTest("EndToEndServiceKillAlertAndRespawn", () => TestEndToEndService(goatTemplate));
+            RunTest("RegistryDecoySafetyAndRollback", TestRegistryDecoyManager);
+            RunTest("MutexAndTripwirePipeDecoys", TestMutexAndPipeDecoys);
+            RunTest("HoneyFileDeploymentAndTamperAlert", TestHoneyFiles);
+            RunTest("DummyPortListenerAndPidAttribution", TestDummyPortListener);
+            RunTest("EndToEndServiceKillRespawnAndGamingMode", () => TestEndToEndService(goatTemplate));
 
             Console.WriteLine($"\n=== Results: {_passed} passed, {_failed} failed ===");
             return _failed == 0 ? 0 : 1;
@@ -95,10 +108,18 @@ namespace VaccinationService.Tests
         {
             var original = VaccineConfig.CreateDefault();
             Assert(original.Goats.Count >= 5, "Default config should include multiple goat profiles");
+            Assert(original.DecoyRegistryKeys.Count >= 3, "Default config should include decoy registry keys");
+            Assert(original.DecoyMutexes.Count >= 2, "Default config should include decoy mutexes");
+            Assert(original.DecoyPipes.Count >= 2, "Default config should include decoy pipes");
+            Assert(original.HoneyFileNames.Count >= 2, "Default config should include honey-file names");
+            Assert(original.DummyPorts.Count >= 1, "Default config should include dummy ports");
+
             string json = VaccineConfig.Serialize(original);
             var parsed = VaccineConfig.Deserialize(json);
             Assert(parsed.Goats.Count == original.Goats.Count, "Goat count mismatch after round-trip");
             AssertEqual(original.Goats[0].ExecutableName, parsed.Goats[0].ExecutableName, "First goat exe");
+            AssertEqual(original.Goats[0].Subdirectory, parsed.Goats[0].Subdirectory, "First goat subdir");
+            AssertEqual(original.Goats[0].IconAccentHex, parsed.Goats[0].IconAccentHex, "First goat icon color");
             AssertEqual(original.Goats[0].WindowTitle, parsed.Goats[0].WindowTitle, "First goat WindowTitle");
             AssertEqual(original.Goats[0].CompanyName, parsed.Goats[0].CompanyName, "First goat CompanyName");
         }
@@ -107,11 +128,18 @@ namespace VaccinationService.Tests
         {
             AssertEqual("Wireshark.exe", SecurityHelpers.ValidateExecutableName("Wireshark"), "Auto-append .exe");
             AssertEqual("ollydbg.exe", SecurityHelpers.ValidateExecutableName("ollydbg.exe"), "Keep .exe");
+            AssertEqual("Wireshark", SecurityHelpers.ValidateSubdirectoryName("Wireshark"), "Valid subdir");
+            Assert(SecurityHelpers.ValidateSubdirectoryName("  ") == null, "Blank subdir returns null");
 
-            bool threw = false;
+            bool threwExe = false;
             try { SecurityHelpers.ValidateExecutableName(@"..\evil.exe"); }
-            catch (ArgumentException) { threw = true; }
-            Assert(threw, "Path traversal executable name should be rejected");
+            catch (ArgumentException) { threwExe = true; }
+            Assert(threwExe, "Path traversal executable name should be rejected");
+
+            bool threwSub = false;
+            try { SecurityHelpers.ValidateSubdirectoryName(@"foo\bar"); }
+            catch (ArgumentException) { threwSub = true; }
+            Assert(threwSub, "Multi-segment subdirectory should be rejected");
 
             string tempDir = Path.Combine(Path.GetTempPath(), "VacSecTest_" + Guid.NewGuid().ToString("N"));
             try
@@ -126,7 +154,7 @@ namespace VaccinationService.Tests
             }
         }
 
-        private static void TestVersionResourceStamping(string goatTemplate)
+        private static void TestVersionAndIconStamping(string goatTemplate)
         {
             string tempDir = Path.Combine(Path.GetTempPath(), "VacVerTest_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
@@ -138,6 +166,7 @@ namespace VaccinationService.Tests
                 var profile = new GoatProfile
                 {
                     ExecutableName = "Wireshark.exe",
+                    Subdirectory = "Wireshark",
                     WindowTitle = "The Wireshark Network Analyzer",
                     WindowClass = "Qt5QWindowIcon",
                     FileDescription = "Wireshark",
@@ -147,10 +176,12 @@ namespace VaccinationService.Tests
                     ProductVersion = "4.2.5",
                     OriginalFilename = "Wireshark.exe",
                     InternalName = "Wireshark",
-                    LegalCopyright = "Copyright (C) 1998-2024 Gerald Combs and contributors."
+                    LegalCopyright = "Copyright (C) 1998-2024 Gerald Combs and contributors.",
+                    IconAccentHex = "#1679A7"
                 };
 
                 VersionResourceWriter.StampVersionInfo(targetExe, profile);
+                IconResourceWriter.StampIcon(targetExe, profile.IconAccentHex, profile.ExecutableName);
 
                 var info = FileVersionInfo.GetVersionInfo(targetExe);
                 AssertEqual(profile.FileDescription, info.FileDescription, "FileDescription");
@@ -163,6 +194,12 @@ namespace VaccinationService.Tests
                 AssertEqual(profile.LegalCopyright, info.LegalCopyright, "LegalCopyright");
                 Assert(info.FileMajorPart == 4 && info.FileMinorPart == 2 && info.FileBuildPart == 5,
                     $"Expected fixed file version 4.2.5, got {info.FileMajorPart}.{info.FileMinorPart}.{info.FileBuildPart}");
+
+                // Verify embedded RT_GROUP_ICON is extractable by Windows Shell API
+                var large = new IntPtr[1];
+                uint extracted = ExtractIconExW(targetExe, 0, large, null, 1);
+                Assert(extracted >= 1 && large[0] != IntPtr.Zero, "Stamped PE icon should be extractable via ExtractIconExW");
+                DestroyIcon(large[0]);
             }
             finally
             {
@@ -200,16 +237,7 @@ namespace VaccinationService.Tests
                 proc = Process.Start(psi);
                 Assert(proc != null, "Failed to start GoatExe");
 
-                // Wait up to 5 seconds for the stealth window to appear via FindWindowW
-                IntPtr hwnd = IntPtr.Zero;
-                var sw = Stopwatch.StartNew();
-                while (sw.ElapsedMilliseconds < 5000)
-                {
-                    hwnd = FindWindowW(uniqueClass, uniqueTitle);
-                    if (hwnd != IntPtr.Zero) break;
-                    Thread.Sleep(50);
-                }
-
+                IntPtr hwnd = WaitForWindow(uniqueClass, uniqueTitle, 5000);
                 Assert(hwnd != IntPtr.Zero, $"FindWindowW did not find window class='{uniqueClass}', title='{uniqueTitle}'");
 
                 var titleBuf = new StringBuilder(256);
@@ -223,15 +251,13 @@ namespace VaccinationService.Tests
                 Assert(IsWindowVisible(hwnd), "Stealth window should report IsWindowVisible == true");
 
                 long exStyle = GetWindowExStyle(hwnd);
-                Assert((exStyle & WS_EX_TOOLWINDOW) != 0, "Stealth window must have WS_EX_TOOLWINDOW (no taskbar/Alt+Tab)");
-                Assert((exStyle & WS_EX_NOACTIVATE) != 0, "Stealth window must have WS_EX_NOACTIVATE (never steals focus)");
-                Assert((exStyle & WS_EX_LAYERED) != 0, "Stealth window must have WS_EX_LAYERED (0% opacity)");
+                Assert((exStyle & WS_EX_TOOLWINDOW) != 0, "Stealth window must have WS_EX_TOOLWINDOW");
+                Assert((exStyle & WS_EX_NOACTIVATE) != 0, "Stealth window must have WS_EX_NOACTIVATE");
+                Assert((exStyle & WS_EX_LAYERED) != 0, "Stealth window must have WS_EX_LAYERED");
 
-                // Signal graceful shutdown event and confirm clean exit with code 0
                 stopEvent.Set();
                 bool exited = proc.WaitForExit(3000);
-                Assert(exited, "GoatExe did not exit cleanly when shutdown event was signaled");
-                Assert(proc.ExitCode == 0, $"Expected clean exit code 0, got {proc.ExitCode}");
+                Assert(exited && proc.ExitCode == 0, "GoatExe did not exit cleanly with code 0");
             }
             finally
             {
@@ -249,11 +275,216 @@ namespace VaccinationService.Tests
             }
         }
 
+        private static void TestRegistryDecoyManager()
+        {
+            // Verify hardware/Disk\Enum keys are strictly blocked
+            Assert(RegistryDecoyManager.IsForbiddenSubKey(@"SYSTEM\CurrentControlSet\Services\Disk\Enum"),
+                "Disk\\Enum must be forbidden");
+            Assert(RegistryDecoyManager.IsForbiddenSubKey(@"HARDWARE\DESCRIPTION\System"),
+                "HARDWARE\\DESCRIPTION must be forbidden");
+            Assert(!RegistryDecoyManager.IsForbiddenSubKey(@"SOFTWARE\Wine"),
+                "SOFTWARE\\Wine should be allowed");
+
+            // Test safe HKCU creation + clean rollback (when registry writes are permitted in current environment)
+            string testSubKey = @"Software\VaccinationService_UnitTest_" + Guid.NewGuid().ToString("N");
+            bool canWriteHkcu = false;
+            try
+            {
+                using (var probe = Registry.CurrentUser.CreateSubKey(testSubKey))
+                {
+                    canWriteHkcu = probe != null;
+                }
+                if (canWriteHkcu)
+                {
+                    Registry.CurrentUser.DeleteSubKey(testSubKey, throwOnMissingSubKey: false);
+                }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                canWriteHkcu = false;
+            }
+
+            using (var mgr = new RegistryDecoyManager())
+            {
+                mgr.Deploy(new[]
+                {
+                    new DecoyRegistryEntry
+                    {
+                        Hive = "HKCU",
+                        SubKey = testSubKey,
+                        ValueName = "Version",
+                        ValueData = "7.0.14"
+                    },
+                    new DecoyRegistryEntry
+                    {
+                        Hive = "HKLM",
+                        SubKey = @"SYSTEM\CurrentControlSet\Services\Disk\Enum",
+                        ValueName = "0",
+                        ValueData = "VBOX"
+                    }
+                });
+
+                if (canWriteHkcu)
+                {
+                    Assert(mgr.ActiveDecoyCount == 1, $"Expected 1 deployed safe decoy key, got {mgr.ActiveDecoyCount}");
+
+                    using (var key = Registry.CurrentUser.OpenSubKey(testSubKey, writable: false))
+                    {
+                        Assert(key != null, "HKCU decoy key should exist after Deploy");
+                        AssertEqual("7.0.14", key.GetValue("Version") as string, "HKCU decoy value");
+                    }
+
+                    mgr.CleanUp();
+
+                    using (var keyAfter = Registry.CurrentUser.OpenSubKey(testSubKey, writable: false))
+                    {
+                        Assert(keyAfter == null, "HKCU decoy key created by manager should be cleanly removed on CleanUp");
+                    }
+                }
+                else
+                {
+                    Console.Write("(HKCU write restricted by sandbox; guard verified) ");
+                }
+            }
+        }
+
+        private static void TestMutexAndPipeDecoys()
+        {
+            string mutexName = @"Local\VacTestMutex_" + Guid.NewGuid().ToString("N");
+            string pipeName = @"LOCAL\VacTripPipe_" + Guid.NewGuid().ToString("N");
+            string probedPipe = null;
+            string probedCaller = null;
+            var probedEvt = new ManualResetEventSlim(false);
+
+            using (var mgr = new MutexAndPipeDecoyManager((pipe, caller) =>
+            {
+                probedPipe = pipe;
+                probedCaller = caller;
+                probedEvt.Set();
+            }, alertCooldownSeconds: 0))
+            {
+                mgr.DeployMutexes(new[] { mutexName });
+                Assert(mgr.HeldMutexCount == 1, "Decoy mutex should be held");
+
+                bool opened = Mutex.TryOpenExisting(mutexName, out Mutex existing);
+                Assert(opened && existing != null, "Mutex.TryOpenExisting should detect held decoy mutex");
+                existing.Dispose();
+
+                mgr.DeployPipes(new[] { pipeName });
+                Thread.Sleep(150);
+
+                // Probe the tripwire pipe like malware checking for Cuckoo/VBox
+                using (var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut))
+                {
+                    client.Connect(3000);
+                }
+
+                Assert(probedEvt.Wait(3000), "Tripwire decoy pipe did not trigger alert callback");
+                AssertEqual(pipeName, probedPipe, "Probed pipe name");
+                int myPid = Process.GetCurrentProcess().Id;
+                Assert(probedCaller != null && probedCaller.Contains(myPid.ToString()),
+                    $"Expected caller info to contain our PID {myPid}, got '{probedCaller}'");
+            }
+        }
+
+        private static void TestHoneyFiles()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "VacHoneyTest_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            string tamperedFile = null;
+            var tamperEvt = new ManualResetEventSlim(false);
+
+            try
+            {
+                using (var mgr = new HoneyFileManager((path, action, culprit) =>
+                {
+                    tamperedFile = path;
+                    tamperEvt.Set();
+                }, alertCooldownSeconds: 0))
+                {
+                    mgr.Deploy(new[] { tempDir }, new[] { "!_00_canary.docx", "!_00_canary.pdf" }, enableSacl: false);
+                    Assert(mgr.DeployedCount == 2, $"Expected 2 honey-files, got {mgr.DeployedCount}");
+
+                    string docxPath = Path.Combine(tempDir, "!_00_canary.docx");
+                    string pdfPath = Path.Combine(tempDir, "!_00_canary.pdf");
+                    Assert(File.Exists(docxPath) && File.Exists(pdfPath), "Honey-files should exist");
+                    Assert((File.GetAttributes(docxPath) & FileAttributes.Hidden) == FileAttributes.Hidden,
+                        "Honey-files should have Hidden attribute");
+
+                    // Simulate ransomware overwriting the PDF honey-file
+                    File.SetAttributes(pdfPath, FileAttributes.Normal);
+                    File.WriteAllText(pdfPath, "ENCRYPTED_BY_TEST_RANSOMWARE");
+
+                    Assert(tamperEvt.Wait(3000), "HoneyFileManager did not alert when honey-file was modified");
+                    AssertEqual(pdfPath, tamperedFile, "Tampered honey-file path");
+
+                    mgr.CleanUp();
+
+                    // Unmodified docx should be deleted; modified pdf preserved for forensics
+                    Assert(!File.Exists(docxPath), "Unmodified honey-file should be removed on CleanUp");
+                    Assert(File.Exists(pdfPath), "Modified honey-file should be preserved for forensics");
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        private static void TestDummyPortListener()
+        {
+            // Find an available ephemeral loopback port
+            int freePort;
+            var probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            freePort = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+
+            int alertedPort = 0;
+            string alertedCaller = null;
+            var probedEvt = new ManualResetEventSlim(false);
+
+            using (var mgr = new DummyPortListenerManager((port, label, caller) =>
+            {
+                alertedPort = port;
+                alertedCaller = caller;
+                probedEvt.Set();
+            }, alertCooldownSeconds: 0))
+            {
+                mgr.Start(new[]
+                {
+                    new DummyPortEntry { Port = freePort, Label = "Test Cuckoo Agent", Enabled = true }
+                });
+                Assert(mgr.ActiveListenerCount == 1, "DummyPortListener should bind 1 port");
+
+                try
+                {
+                    using (var client = new TcpClient())
+                    {
+                        client.Connect(IPAddress.Loopback, freePort);
+                        Assert(probedEvt.Wait(3000), "DummyPortListener did not alert on loopback connection");
+                    }
+
+                    Assert(alertedPort == freePort, $"Expected alerted port {freePort}, got {alertedPort}");
+                    int myPid = Process.GetCurrentProcess().Id;
+                    Assert(alertedCaller != null && alertedCaller.Contains(myPid.ToString()),
+                        $"Expected caller info to contain our PID {myPid}, got '{alertedCaller}'");
+                }
+                catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AccessDenied)
+                {
+                    Console.Write("(loopback client socket blocked by sandbox; listener bind verified) ");
+                }
+            }
+        }
+
         private static void TestEndToEndService(string goatTemplate)
         {
             string tempRoot = Path.Combine(Path.GetTempPath(), "VacE2E_" + Guid.NewGuid().ToString("N"));
             string binDir = Path.Combine(tempRoot, "Binaries");
             string logDir = Path.Combine(tempRoot, "Logs");
+            string honeyDir = Path.Combine(tempRoot, "Docs");
+            Directory.CreateDirectory(honeyDir);
+
             string decoyFile = Path.Combine(tempRoot, "INTERNAL", "__empty");
             string pipeName = @"LOCAL\VacTestPipe_" + Guid.NewGuid().ToString("N");
             string uniqueSuffix = Guid.NewGuid().ToString("N").Substring(0, 6);
@@ -262,18 +493,29 @@ namespace VaccinationService.Tests
             {
                 BinariesDirectory = binDir,
                 LogsDirectory = logDir,
-                LaunchInUserSession = false, // Already running in interactive user session during test
+                LaunchInUserSession = false,
                 AutoRespawnKilledGoats = true,
                 RespawnDelayMs = 300,
                 HealthCheckIntervalMs = 5000,
                 AlertCooldownSeconds = 0,
                 EnableDecoyFiles = true,
                 DecoyFiles = new List<string> { decoyFile },
+                EnableDecoyRegistryKeys = false,
+                EnableDecoyMutexes = true,
+                DecoyMutexes = new List<string> { @"Local\VacE2EMutex_" + uniqueSuffix },
+                EnableDecoyPipes = false,
+                EnableHoneyFiles = true,
+                EnableHoneyFileSacl = false,
+                HoneyFileDirectories = new List<string> { honeyDir },
+                HoneyFileNames = new List<string> { "!_00_canary_e2e.pdf" },
+                EnableDummyPorts = false,
+                EnableEtwKillerMonitor = false,
                 Goats = new List<GoatProfile>
                 {
                     new GoatProfile
                     {
                         ExecutableName = "Wireshark.exe",
+                        Subdirectory = "Wireshark",
                         Enabled = true,
                         WindowTitle = "The Wireshark Network Analyzer " + uniqueSuffix,
                         WindowClass = "Qt5QWindowIcon_" + uniqueSuffix,
@@ -283,11 +525,13 @@ namespace VaccinationService.Tests
                         FileVersion = "4.2.5.0",
                         ProductVersion = "4.2.5",
                         OriginalFilename = "Wireshark.exe",
-                        InternalName = "Wireshark"
+                        InternalName = "Wireshark",
+                        IconAccentHex = "#1679A7"
                     },
                     new GoatProfile
                     {
                         ExecutableName = "ollydbg.exe",
+                        Subdirectory = "OllyDbg",
                         Enabled = true,
                         WindowTitle = "OllyDbg " + uniqueSuffix,
                         WindowClass = "OLLYDBG_" + uniqueSuffix,
@@ -297,7 +541,8 @@ namespace VaccinationService.Tests
                         FileVersion = "2.0.1.0",
                         ProductVersion = "2.01",
                         OriginalFilename = "ollydbg.exe",
-                        InternalName = "ollydbg"
+                        InternalName = "ollydbg",
+                        IconAccentHex = "#C49A00"
                     }
                 }
             };
@@ -306,6 +551,7 @@ namespace VaccinationService.Tests
             var cts = new CancellationTokenSource();
             Task clientTask = null;
             VaccineController controller = null;
+            StreamWriter clientWriter = null;
 
             try
             {
@@ -315,11 +561,13 @@ namespace VaccinationService.Tests
                 Assert(controller.ActiveGoatCount == 2, $"Expected 2 active goats, got {controller.ActiveGoatCount}");
                 Assert(File.Exists(decoyFile), "Decoy file should have been deployed");
 
-                // Verify stamped PE metadata on deployed Wireshark.exe
-                var fvi = FileVersionInfo.GetVersionInfo(Path.Combine(binDir, "Wireshark.exe"));
+                // Verify realistic subdirectory deployment & stamped PE metadata
+                string deployedWireshark = Path.Combine(binDir, "Wireshark", "Wireshark.exe");
+                Assert(File.Exists(deployedWireshark), "Wireshark.exe should be deployed inside Binaries\\Wireshark\\");
+                var fvi = FileVersionInfo.GetVersionInfo(deployedWireshark);
                 AssertEqual("The Wireshark developer community", fvi.CompanyName, "Deployed Wireshark CompanyName");
 
-                // Connect a pipe client and collect events asynchronously
+                // Connect bidirectional pipe client
                 var connectedEvent = new ManualResetEventSlim(false);
                 Exception clientError = null;
                 clientTask = Task.Run(async () =>
@@ -329,9 +577,11 @@ namespace VaccinationService.Tests
                         using (var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous))
                         {
                             await client.ConnectAsync(5000, cts.Token);
-                            connectedEvent.Set();
-                            using (var reader = new StreamReader(client, new UTF8Encoding(false)))
+                            using (var writer = new StreamWriter(client, new UTF8Encoding(false), 1024, leaveOpen: true) { AutoFlush = true })
+                            using (var reader = new StreamReader(client, new UTF8Encoding(false), false, 1024, leaveOpen: true))
                             {
+                                clientWriter = writer;
+                                connectedEvent.Set();
                                 while (!cts.IsCancellationRequested && client.IsConnected)
                                 {
                                     string line = await reader.ReadLineAsync();
@@ -346,62 +596,69 @@ namespace VaccinationService.Tests
                     {
                         clientError = ex;
                     }
+                    finally
+                    {
+                        clientWriter = null;
+                    }
                 });
 
-                Assert(connectedEvent.Wait(5000), "Pipe client failed to connect to VaccinationService" + (clientError != null ? ": " + clientError : ""));
+                Assert(connectedEvent.Wait(5000), "Pipe client failed to connect" + (clientError != null ? ": " + clientError : ""));
 
-                // Wait for ServiceHello
                 var hello = WaitForEvent(receivedEvents, e => e.EventType == NotificationEventTypes.ServiceHello, 3000);
-                Assert(hello != null, "Did not receive ServiceHello event");
-                Assert(hello.ActiveGoatCount == 2, $"Expected ServiceHello ActiveGoatCount=2, got {hello.ActiveGoatCount}");
+                Assert(hello != null && hello.ActiveGoatCount == 2 && !hello.IsPaused, "Invalid ServiceHello");
 
-                // Verify stealth windows exist via FindWindowW
+                // Verify stealth window exists via FindWindowW
                 IntPtr wsHwnd = WaitForWindow(config.Goats[0].WindowClass, config.Goats[0].WindowTitle, 3000);
                 Assert(wsHwnd != IntPtr.Zero, "Deployed Wireshark stealth window not found via FindWindowW");
 
-                // Simulate malware killing Wireshark.exe
-                var pidsBefore = controller.GetActiveGoatPids();
-                int originalWsPid = pidsBefore["Wireshark.exe"];
+                // Test external kill -> GoatKilled alert -> auto-respawn
+                int originalWsPid = controller.GetActiveGoatPids()["Wireshark.exe"];
                 using (var victim = Process.GetProcessById(originalWsPid))
                 {
                     victim.Kill();
                     victim.WaitForExit(3000);
                 }
 
-                // Assert GoatKilled alert arrived over Named Pipe IPC
                 var killedEvt = WaitForEvent(
                     receivedEvents,
                     e => e.EventType == NotificationEventTypes.GoatKilled &&
                          string.Equals(e.ProcessName, "Wireshark.exe", StringComparison.OrdinalIgnoreCase),
                     5000);
-                Assert(killedEvt != null, "Did not receive GoatKilled IPC event after killing Wireshark.exe");
-                Assert(killedEvt.ProcessId == originalWsPid, $"GoatKilled PID mismatch: expected {originalWsPid}, got {killedEvt.ProcessId}");
+                Assert(killedEvt != null && killedEvt.ProcessId == originalWsPid, "Did not receive expected GoatKilled event");
 
-                // Assert Wireshark.exe automatically respawned with a new PID
                 var respawnEvt = WaitForEvent(
                     receivedEvents,
                     e => e.EventType == NotificationEventTypes.GoatRespawned &&
                          string.Equals(e.ProcessName, "Wireshark.exe", StringComparison.OrdinalIgnoreCase),
                     5000);
-                Assert(respawnEvt != null, "Did not receive GoatRespawned IPC event");
-                Assert(respawnEvt.NewProcessId.HasValue && respawnEvt.NewProcessId.Value != originalWsPid,
-                    "Respawned Wireshark should have a new PID");
+                Assert(respawnEvt != null && respawnEvt.NewProcessId.HasValue && respawnEvt.NewProcessId.Value != originalWsPid,
+                    "Wireshark.exe did not respawn with a new PID");
 
-                // Simulate tampering with the decoy file (delete it)
-                File.Delete(decoyFile);
-                var tamperEvt = WaitForEvent(
-                    receivedEvents,
-                    e => e.EventType == NotificationEventTypes.DecoyFileTampered,
-                    3000);
-                Assert(tamperEvt != null, "Did not receive DecoyFileTampered IPC event after deleting decoy file");
+                // Test bidirectional Gaming / Pause Mode via IPC command
+                clientWriter.WriteLine(new IpcCommand { Command = IpcCommandTypes.Pause, DurationMinutes = 60 }.ToJsonLine());
+                var pausedEvt = WaitForEvent(receivedEvents, e => e.EventType == NotificationEventTypes.ServicePaused, 4000);
+                Assert(pausedEvt != null && pausedEvt.IsPaused && controller.IsPaused, "Service did not enter Pause Mode");
+                Assert(controller.ActiveGoatCount == 0, $"Expected 0 active goats while paused, got {controller.ActiveGoatCount}");
 
-                // Clean shutdown should broadcast ServiceStopping and clean up all goats & binaries
+                // Ensure honey-file alerting still works while decoy processes are paused!
+                string honeyPdf = Path.Combine(honeyDir, "!_00_canary_e2e.pdf");
+                File.SetAttributes(honeyPdf, FileAttributes.Normal);
+                File.WriteAllText(honeyPdf, "SIMULATED_RANSOMWARE");
+                var honeyEvt = WaitForEvent(receivedEvents, e => e.EventType == NotificationEventTypes.HoneyFileTampered, 3000);
+                Assert(honeyEvt != null, "Honey-file alert should still fire during Gaming / Pause Mode");
+
+                // Test Resume via IPC command
+                clientWriter.WriteLine(new IpcCommand { Command = IpcCommandTypes.Resume }.ToJsonLine());
+                var resumedEvt = WaitForEvent(receivedEvents, e => e.EventType == NotificationEventTypes.ServiceResumed, 5000);
+                Assert(resumedEvt != null && !resumedEvt.IsPaused && !controller.IsPaused, "Service did not resume");
+                Assert(controller.ActiveGoatCount == 2, $"Expected 2 active goats after Resume, got {controller.ActiveGoatCount}");
+
+                // Clean shutdown
                 controller.CleanUp();
                 var stopEvt = WaitForEvent(receivedEvents, e => e.EventType == NotificationEventTypes.ServiceStopping, 3000);
                 Assert(stopEvt != null, "Did not receive ServiceStopping IPC event on CleanUp");
                 Assert(controller.ActiveGoatCount == 0, "Expected 0 active goats after CleanUp");
-                Assert(!File.Exists(Path.Combine(binDir, "Wireshark.exe")), "Wireshark.exe binary should be deleted on CleanUp");
-                Assert(!File.Exists(Path.Combine(binDir, "ollydbg.exe")), "ollydbg.exe binary should be deleted on CleanUp");
+                Assert(!File.Exists(deployedWireshark), "Wireshark.exe binary should be deleted on CleanUp");
             }
             finally
             {

@@ -15,7 +15,6 @@ namespace VaccinationCommon
         private static readonly IntPtr RT_ICON = new IntPtr(3);
         private static readonly IntPtr RT_GROUP_ICON = new IntPtr(14);
         private static readonly IntPtr ICON_ID = new IntPtr(1);
-        private const ushort LangNeutral = 0x0000;
         private const ushort LangEnglishUs = 0x0409;
 
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
@@ -54,10 +53,6 @@ namespace VaccinationCommon
             bool committed = false;
             try
             {
-                // Clear any existing icon resources at neutral/en-US language
-                UpdateResourceW(hUpdate, RT_ICON, ICON_ID, LangNeutral, null, 0);
-                UpdateResourceW(hUpdate, RT_GROUP_ICON, ICON_ID, LangNeutral, null, 0);
-
                 if (!UpdateResourceW(hUpdate, RT_ICON, ICON_ID, LangEnglishUs, iconDib, (uint)iconDib.Length))
                 {
                     throw new Win32Exception(Marshal.GetLastWin32Error(), "UpdateResourceW(RT_ICON) failed.");
