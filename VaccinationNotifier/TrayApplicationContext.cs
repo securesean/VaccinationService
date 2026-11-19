@@ -15,8 +15,12 @@ namespace VaccinationNotifier
         private readonly ToastSender _toastSender;
         private readonly NotificationPipeClient _pipeClient;
         private readonly ToolStripMenuItem _statusItem;
+        private readonly ToolStripMenuItem _pauseOneHourItem;
+        private readonly ToolStripMenuItem _pauseIndefItem;
+        private readonly ToolStripMenuItem _resumeItem;
         private readonly ToolStripMenuItem _autostartItem;
         private readonly Icon _connectedIcon;
+        private readonly Icon _pausedIcon;
         private readonly Icon _disconnectedIcon;
         private readonly Icon _alertIcon;
         private readonly SynchronizationContext _uiContext;
@@ -26,10 +30,14 @@ namespace VaccinationNotifier
             _uiContext = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
 
             _connectedIcon = CreateShieldIcon(Color.FromArgb(34, 139, 34));
+            _pausedIcon = CreateShieldIcon(Color.FromArgb(46, 109, 180));
             _disconnectedIcon = CreateShieldIcon(Color.FromArgb(204, 132, 0));
             _alertIcon = CreateShieldIcon(Color.FromArgb(200, 35, 51));
 
             _statusItem = new ToolStripMenuItem("Status: Waiting for Vaccination Service...") { Enabled = false };
+            _pauseOneHourItem = new ToolStripMenuItem("Pause for 1 Hour (Gaming / Anti-Cheat Mode)", null, OnPauseOneHour) { Enabled = false };
+            _pauseIndefItem = new ToolStripMenuItem("Pause Indefinitely", null, OnPauseIndefinitely) { Enabled = false };
+            _resumeItem = new ToolStripMenuItem("Resume Protection Now", null, OnResumeProtection) { Enabled = false };
             _autostartItem = new ToolStripMenuItem("Start with Windows", null, OnToggleAutostart)
             {
                 Checked = AutostartManager.IsEnabled()
@@ -37,6 +45,10 @@ namespace VaccinationNotifier
 
             var menu = new ContextMenuStrip();
             menu.Items.Add(_statusItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(_pauseOneHourItem);
+            menu.Items.Add(_pauseIndefItem);
+            menu.Items.Add(_resumeItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Send Test Toast Notification", null, OnSendTestToast);
             menu.Items.Add("Open Logs Folder", null, OnOpenLogsFolder);
@@ -63,11 +75,33 @@ namespace VaccinationNotifier
             _pipeClient.Start();
         }
 
-        private void OnConnectionStateChanged(bool connected, int activeCount)
+        private void OnConnectionStateChanged(bool connected, int activeCount, bool isPaused, string resumeAtUtc)
         {
             PostToUi(() =>
             {
-                if (connected)
+                if (!connected)
+                {
+                    _trayIcon.Icon = _disconnectedIcon;
+                    _statusItem.Text = "Status: Disconnected (reconnecting...)";
+                    _trayIcon.Text = "Vaccination Service: Disconnected";
+                    _pauseOneHourItem.Enabled = false;
+                    _pauseIndefItem.Enabled = false;
+                    _resumeItem.Enabled = false;
+                    return;
+                }
+
+                if (isPaused)
+                {
+                    _trayIcon.Icon = _pausedIcon;
+                    string untilText = FormatLocalResumeTime(resumeAtUtc);
+                    string label = string.IsNullOrEmpty(untilText) ? "Paused (Gaming Mode)" : $"Paused until {untilText}";
+                    _statusItem.Text = "Status: " + label;
+                    _trayIcon.Text = TrimTooltip("Vaccination Service: " + label);
+                    _pauseOneHourItem.Enabled = false;
+                    _pauseIndefItem.Enabled = false;
+                    _resumeItem.Enabled = true;
+                }
+                else
                 {
                     _trayIcon.Icon = _connectedIcon;
                     string statusText = activeCount > 0
@@ -75,12 +109,9 @@ namespace VaccinationNotifier
                         : "Connected";
                     _statusItem.Text = "Status: " + statusText;
                     _trayIcon.Text = TrimTooltip("Vaccination Service: " + statusText);
-                }
-                else
-                {
-                    _trayIcon.Icon = _disconnectedIcon;
-                    _statusItem.Text = "Status: Disconnected (reconnecting...)";
-                    _trayIcon.Text = "Vaccination Service: Disconnected";
+                    _pauseOneHourItem.Enabled = true;
+                    _pauseIndefItem.Enabled = true;
+                    _resumeItem.Enabled = false;
                 }
             });
         }
@@ -109,16 +140,65 @@ namespace VaccinationNotifier
                             isUrgent: true);
                         break;
 
+                    case NotificationEventTypes.HoneyFileTampered:
+                        _trayIcon.Icon = _alertIcon;
+                        _toastSender.ShowToast(
+                            "URGENT: Ransomware Honey-File Tampered!",
+                            evt.Message ?? $"Canary file '{evt.FilePath}' was modified or deleted!",
+                            string.IsNullOrWhiteSpace(evt.SuspectedKiller)
+                                ? "Inspect immediately — possible ransomware activity."
+                                : $"Suspected process: {evt.SuspectedKiller}",
+                            isUrgent: true);
+                        break;
+
+                    case NotificationEventTypes.DecoyPipeProbed:
+                        _trayIcon.Icon = _alertIcon;
+                        _toastSender.ShowToast(
+                            "Vaccination Alert: Decoy Named Pipe Probed",
+                            evt.Message ?? $"Tripwire pipe '{evt.PipeName}' received a connection.",
+                            string.IsNullOrWhiteSpace(evt.SuspectedKiller)
+                                ? "A local process probed a sandbox-indicator pipe."
+                                : $"Connecting process: {evt.SuspectedKiller}",
+                            isUrgent: true);
+                        break;
+
+                    case NotificationEventTypes.DecoyPortProbed:
+                        _trayIcon.Icon = _alertIcon;
+                        _toastSender.ShowToast(
+                            "Vaccination Alert: Decoy Localhost Port Probed",
+                            evt.Message ?? $"Loopback decoy port {evt.Port} was probed.",
+                            string.IsNullOrWhiteSpace(evt.SuspectedKiller)
+                                ? "A local process probed a decoy proxy/sandbox port."
+                                : $"Connecting process: {evt.SuspectedKiller}",
+                            isUrgent: true);
+                        break;
+
                     case NotificationEventTypes.GoatRespawned:
                         _trayIcon.Icon = _connectedIcon;
                         _statusItem.Text = $"Status: Connected ({evt.ActiveGoatCount} decoys active)";
                         _trayIcon.Text = TrimTooltip($"Vaccination Service: {evt.ActiveGoatCount} decoys active");
                         break;
 
+                    case NotificationEventTypes.ServicePaused:
+                        _toastSender.ShowToast(
+                            "Vaccination Service — Gaming / Pause Mode",
+                            evt.Message ?? "Decoy processes have been paused cleanly.",
+                            "Honey-file monitoring remains active. Right-click tray icon to resume.");
+                        break;
+
+                    case NotificationEventTypes.ServiceResumed:
+                        _toastSender.ShowToast(
+                            "Vaccination Service — Protection Resumed",
+                            evt.Message ?? $"Protection resumed with {evt.ActiveGoatCount} active decoys.");
+                        break;
+
                     case NotificationEventTypes.ServiceStopping:
                         _trayIcon.Icon = _disconnectedIcon;
                         _statusItem.Text = "Status: Service stopped cleanly";
                         _trayIcon.Text = "Vaccination Service: Stopped";
+                        _pauseOneHourItem.Enabled = false;
+                        _pauseIndefItem.Enabled = false;
+                        _resumeItem.Enabled = false;
                         break;
                 }
             });
@@ -139,6 +219,31 @@ namespace VaccinationNotifier
             });
         }
 
+        private void OnPauseOneHour(object sender, EventArgs e)
+        {
+            _pipeClient.SendCommand(new IpcCommand { Command = IpcCommandTypes.Pause, DurationMinutes = 60 });
+        }
+
+        private void OnPauseIndefinitely(object sender, EventArgs e)
+        {
+            _pipeClient.SendCommand(new IpcCommand { Command = IpcCommandTypes.Pause, DurationMinutes = 0 });
+        }
+
+        private void OnResumeProtection(object sender, EventArgs e)
+        {
+            _pipeClient.SendCommand(new IpcCommand { Command = IpcCommandTypes.Resume });
+        }
+
+        private static string FormatLocalResumeTime(string isoUtc)
+        {
+            if (string.IsNullOrWhiteSpace(isoUtc)) return null;
+            if (DateTime.TryParse(isoUtc, null, System.Globalization.DateTimeStyles.RoundtripKind, out DateTime utc))
+            {
+                return utc.ToLocalTime().ToString("HH:mm");
+            }
+            return null;
+        }
+
         private static string BuildKillDetailLine(NotificationEvent evt)
         {
             string killer = string.IsNullOrWhiteSpace(evt.SuspectedKiller)
@@ -154,7 +259,7 @@ namespace VaccinationNotifier
             _toastSender.ShowToast(
                 "Vaccination Service — Test Alert",
                 "Windows Toast notifications are active and connected to your desktop session.",
-                "You will be alerted immediately if any decoy process or the service is killed.");
+                "You will be alerted immediately if any decoy process, honey-file, pipe, port, or the service is tampered with.");
         }
 
         private void OnOpenLogsFolder(object sender, EventArgs e)
@@ -216,6 +321,7 @@ namespace VaccinationNotifier
             _pipeClient.Dispose();
             _trayIcon.Dispose();
             _connectedIcon.Dispose();
+            _pausedIcon.Dispose();
             _disconnectedIcon.Dispose();
             _alertIcon.Dispose();
             ExitThread();
@@ -223,16 +329,12 @@ namespace VaccinationNotifier
 
         private void PostToUi(Action action)
         {
-            try
-            {
-                _uiContext.Post(_ => action(), null);
-            }
+            try { _uiContext.Post(_ => action(), null); }
             catch { }
         }
 
         private static string TrimTooltip(string text)
         {
-            // NotifyIcon.Text has a 63-character limit in .NET Framework
             if (string.IsNullOrEmpty(text)) return "";
             return text.Length <= 63 ? text : text.Substring(0, 60) + "...";
         }
@@ -262,7 +364,6 @@ namespace VaccinationNotifier
                     g.DrawPolygon(pen, shield);
                 }
 
-                // Draw a small white "+" medical/vaccine cross inside the shield
                 using (var crossBrush = new SolidBrush(Color.White))
                 {
                     g.FillRectangle(crossBrush, 14, 10, 4, 12);
@@ -279,17 +380,12 @@ namespace VaccinationNotifier
                 }
                 finally
                 {
-                    NativeDestroyIcon(hIcon);
+                    if (hIcon != IntPtr.Zero) DestroyIcon(hIcon);
                 }
             }
         }
 
         [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
         private static extern bool DestroyIcon(IntPtr hIcon);
-
-        private static void NativeDestroyIcon(IntPtr hIcon)
-        {
-            if (hIcon != IntPtr.Zero) DestroyIcon(hIcon);
-        }
     }
 }
