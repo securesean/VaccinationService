@@ -36,10 +36,21 @@ namespace VaccinationService
         private VaccineConfig _config;
         private string _goatTemplatePath;
         private string _pipeName;
+
         private NamedPipeNotificationServer _pipeServer;
         private DecoyFileManager _decoyFileManager;
+        private RegistryDecoyManager _registryDecoyManager;
+        private MutexAndPipeDecoyManager _mutexPipeManager;
+        private HoneyFileManager _honeyFileManager;
+        private DummyPortListenerManager _dummyPortManager;
+        private EtwProcessMonitor _etwMonitor;
+
         private System.Timers.Timer _healthTimer;
+        private System.Timers.Timer _pauseResumeTimer;
+
         private volatile bool _isShuttingDown;
+        private volatile bool _isPaused;
+        private DateTime? _resumeAtUtc;
 
         public VaccineController()
             : this(null, null, null)
@@ -57,6 +68,9 @@ namespace VaccinationService
             _pipeName = pipeName;
         }
 
+        public bool IsPaused => _isPaused;
+        public DateTime? ResumeAtUtc => _resumeAtUtc;
+
         public int ActiveGoatCount
         {
             get
@@ -71,10 +85,7 @@ namespace VaccinationService
                             if (g.Process != null && !g.Process.HasExited)
                                 alive++;
                         }
-                        catch
-                        {
-                            // Process handle inaccessible or exited
-                        }
+                        catch { }
                     }
                     return alive;
                 }
@@ -104,6 +115,8 @@ namespace VaccinationService
         public void RealStart(string[] args)
         {
             _isShuttingDown = false;
+            _isPaused = false;
+            _resumeAtUtc = null;
 
             if (_config == null)
             {
@@ -133,33 +146,63 @@ namespace VaccinationService
             // Clean up any orphaned goat processes left behind by a previous crashed run
             KillOrphanedGoatsInBinariesDir(_config.BinariesDirectory);
 
-            // Start IPC Named Pipe server so user-land notifiers can connect immediately
+            // Start real-time ETW TerminateProcess monitor (elevated/LocalSystem only; gracefully skips otherwise)
+            if (_config.EnableEtwKillerMonitor)
+            {
+                _etwMonitor = new EtwProcessMonitor();
+                _etwMonitor.Start();
+            }
+
+            // Start bidirectional IPC Named Pipe server
             _pipeServer = new NamedPipeNotificationServer(
                 _pipeName ?? VaccinePaths.PipeName,
-                () => ActiveGoatCount);
+                BuildHelloEvent,
+                HandleIpcCommand);
             _pipeServer.Start();
 
-            // Deploy and watch decoy files
+            // Deploy decoy registry keys (benign software keys only)
+            if (_config.EnableDecoyRegistryKeys && _config.DecoyRegistryKeys != null && _config.DecoyRegistryKeys.Count > 0)
+            {
+                _registryDecoyManager = new RegistryDecoyManager();
+                _registryDecoyManager.Deploy(_config.DecoyRegistryKeys);
+            }
+
+            // Deploy decoy mutexes & tripwire named pipes
+            if ((_config.EnableDecoyMutexes && _config.DecoyMutexes != null && _config.DecoyMutexes.Count > 0) ||
+                (_config.EnableDecoyPipes && _config.DecoyPipes != null && _config.DecoyPipes.Count > 0))
+            {
+                _mutexPipeManager = new MutexAndPipeDecoyManager(OnDecoyPipeProbed, _config.AlertCooldownSeconds);
+                if (_config.EnableDecoyMutexes)
+                    _mutexPipeManager.DeployMutexes(_config.DecoyMutexes);
+                if (_config.EnableDecoyPipes)
+                    _mutexPipeManager.DeployPipes(_config.DecoyPipes);
+            }
+
+            // Deploy and watch decoy sentinel files
             if (_config.EnableDecoyFiles && _config.DecoyFiles != null && _config.DecoyFiles.Count > 0)
             {
                 _decoyFileManager = new DecoyFileManager(OnDecoyFileTampered);
                 _decoyFileManager.Deploy(_config.DecoyFiles);
             }
 
-            // Deploy and start each enabled goat profile
-            foreach (var profile in _config.Goats)
+            // Deploy and monitor ransomware honey-files
+            if (_config.EnableHoneyFiles &&
+                _config.HoneyFileDirectories != null && _config.HoneyFileDirectories.Count > 0 &&
+                _config.HoneyFileNames != null && _config.HoneyFileNames.Count > 0)
             {
-                if (profile == null || !profile.Enabled) continue;
-
-                try
-                {
-                    DeployAndStartGoat(profile);
-                }
-                catch (Exception ex)
-                {
-                    Helper.WriteToLog($"Failed to deploy/start goat '{profile.ExecutableName}': {ex.Message}", "ERROR");
-                }
+                _honeyFileManager = new HoneyFileManager(OnHoneyFileTampered, _config.AlertCooldownSeconds);
+                _honeyFileManager.Deploy(_config.HoneyFileDirectories, _config.HoneyFileNames, _config.EnableHoneyFileSacl);
             }
+
+            // Start loopback-only dummy sandbox/proxy TCP port listeners
+            if (_config.EnableDummyPorts && _config.DummyPorts != null && _config.DummyPorts.Count > 0)
+            {
+                _dummyPortManager = new DummyPortListenerManager(OnDecoyPortProbed, _config.AlertCooldownSeconds);
+                _dummyPortManager.Start(_config.DummyPorts);
+            }
+
+            // Deploy and start each enabled goat profile
+            StartAllEnabledGoats();
 
             // Start periodic health-check & heartbeat timer
             _healthTimer = new System.Timers.Timer(_config.HealthCheckIntervalMs)
@@ -172,15 +215,162 @@ namespace VaccinationService
             Helper.WriteToLog($"VaccinationService started with {ActiveGoatCount} active decoy process(es).");
         }
 
+        private NotificationEvent BuildHelloEvent()
+        {
+            var hello = NotificationEvent.Create(
+                NotificationEventTypes.ServiceHello,
+                _isPaused ? "Connected to Vaccination Service (Paused / Gaming Mode)." : "Connected to Vaccination Service.");
+            hello.ActiveGoatCount = ActiveGoatCount;
+            hello.IsPaused = _isPaused;
+            hello.ResumeAtUtc = _resumeAtUtc?.ToString("o");
+            return hello;
+        }
+
+        private void HandleIpcCommand(IpcCommand cmd)
+        {
+            if (_isShuttingDown || cmd == null) return;
+
+            if (string.Equals(cmd.Command, IpcCommandTypes.Pause, StringComparison.OrdinalIgnoreCase))
+            {
+                PauseProtection(cmd.DurationMinutes);
+            }
+            else if (string.Equals(cmd.Command, IpcCommandTypes.Resume, StringComparison.OrdinalIgnoreCase))
+            {
+                ResumeProtection();
+            }
+            else if (string.Equals(cmd.Command, IpcCommandTypes.Status, StringComparison.OrdinalIgnoreCase))
+            {
+                var hb = NotificationEvent.Create(NotificationEventTypes.Heartbeat);
+                hb.ActiveGoatCount = ActiveGoatCount;
+                hb.IsPaused = _isPaused;
+                hb.ResumeAtUtc = _resumeAtUtc?.ToString("o");
+                _pipeServer?.Broadcast(hb);
+            }
+        }
+
+        /// <summary>
+        /// Gaming / Anti-Cheat Mode: cleanly stops all decoy processes without firing kill alerts
+        /// so anti-cheat engines or DRM systems don't flag analysis tools. Honey-files stay active.
+        /// </summary>
+        public void PauseProtection(int durationMinutes)
+        {
+            if (_isShuttingDown) return;
+
+            lock (_stateLock)
+            {
+                CancelPauseTimerNoLock();
+                _isPaused = true;
+                _resumeAtUtc = durationMinutes > 0
+                    ? DateTime.UtcNow.AddMinutes(durationMinutes)
+                    : (DateTime?)null;
+
+                if (durationMinutes > 0)
+                {
+                    _pauseResumeTimer = new System.Timers.Timer(durationMinutes * 60.0 * 1000.0)
+                    {
+                        AutoReset = false
+                    };
+                    _pauseResumeTimer.Elapsed += (s, e) => ResumeProtection();
+                    _pauseResumeTimer.Start();
+                }
+            }
+
+            string durationText = durationMinutes > 0 ? $"for {durationMinutes} minute(s)" : "indefinitely";
+            Helper.WriteToLog($"Entering Gaming / Anti-Cheat Pause Mode ({durationText}). Stopping decoy processes cleanly...");
+
+            StopAllGoatsCleanly(deleteBinaries: false);
+
+            var pausedEvt = NotificationEvent.Create(
+                NotificationEventTypes.ServicePaused,
+                $"Decoy processes paused {durationText} (Gaming / Anti-Cheat Mode).");
+            pausedEvt.ActiveGoatCount = ActiveGoatCount;
+            pausedEvt.IsPaused = true;
+            pausedEvt.ResumeAtUtc = _resumeAtUtc?.ToString("o");
+            _pipeServer?.Broadcast(pausedEvt);
+        }
+
+        /// <summary>
+        /// Exits Gaming / Anti-Cheat Mode and relaunches all enabled decoy processes.
+        /// </summary>
+        public void ResumeProtection()
+        {
+            if (_isShuttingDown) return;
+
+            bool wasPaused;
+            lock (_stateLock)
+            {
+                wasPaused = _isPaused;
+                CancelPauseTimerNoLock();
+                _isPaused = false;
+                _resumeAtUtc = null;
+            }
+
+            if (!wasPaused && ActiveGoatCount > 0)
+                return;
+
+            Helper.WriteToLog("Resuming VaccinationService protection — relaunching decoy processes...");
+            StartAllEnabledGoats();
+
+            var resumedEvt = NotificationEvent.Create(
+                NotificationEventTypes.ServiceResumed,
+                $"Protection resumed with {ActiveGoatCount} active decoy process(es).");
+            resumedEvt.ActiveGoatCount = ActiveGoatCount;
+            resumedEvt.IsPaused = false;
+            _pipeServer?.Broadcast(resumedEvt);
+        }
+
+        private void CancelPauseTimerNoLock()
+        {
+            if (_pauseResumeTimer != null)
+            {
+                try
+                {
+                    _pauseResumeTimer.Stop();
+                    _pauseResumeTimer.Dispose();
+                }
+                catch { }
+                _pauseResumeTimer = null;
+            }
+        }
+
+        private void StartAllEnabledGoats()
+        {
+            if (_config?.Goats == null) return;
+            foreach (var profile in _config.Goats)
+            {
+                if (profile == null || !profile.Enabled) continue;
+                try
+                {
+                    DeployAndStartGoat(profile);
+                }
+                catch (Exception ex)
+                {
+                    Helper.WriteToLog($"Failed to deploy/start goat '{profile.ExecutableName}': {ex.Message}", "ERROR");
+                }
+            }
+        }
+
         private void DeployAndStartGoat(GoatProfile profile)
         {
             string exeName = SecurityHelpers.ValidateExecutableName(profile.ExecutableName);
-            string targetExePath = Path.Combine(_config.BinariesDirectory, exeName);
+            string subdir = SecurityHelpers.ValidateSubdirectoryName(profile.Subdirectory);
 
+            string targetDir = string.IsNullOrEmpty(subdir)
+                ? _config.BinariesDirectory
+                : Path.Combine(_config.BinariesDirectory, subdir);
+
+            SecurityHelpers.EnsureNoReparsePointsInPath(targetDir);
+            if (!Directory.Exists(targetDir))
+            {
+                Directory.CreateDirectory(targetDir);
+            }
+
+            string targetExePath = Path.Combine(targetDir, exeName);
             SecurityHelpers.EnsureNoReparsePointsInPath(targetExePath);
 
-            // Copy fresh template binary and stamp PE VersionInfo metadata
+            // Copy fresh template binary and stamp PE VersionInfo + distinct PE Icon
             File.Copy(_goatTemplatePath, targetExePath, overwrite: true);
+
             try
             {
                 VersionResourceWriter.StampVersionInfo(targetExePath, profile);
@@ -191,6 +381,18 @@ namespace VaccinationService
                 Helper.WriteToLog($"Warning: Could not stamp PE VersionInfo on '{exeName}': {ex.Message}", "WARN");
             }
 
+            if (!string.IsNullOrWhiteSpace(profile.IconAccentHex))
+            {
+                try
+                {
+                    IconResourceWriter.StampIcon(targetExePath, profile.IconAccentHex, exeName);
+                }
+                catch (Exception ex)
+                {
+                    Helper.WriteToLog($"Warning: Could not stamp PE icon on '{exeName}': {ex.Message}", "WARN");
+                }
+            }
+
             StartGoatProcess(profile, targetExePath);
         }
 
@@ -198,7 +400,6 @@ namespace VaccinationService
         {
             string exeName = SecurityHelpers.ValidateExecutableName(profile.ExecutableName);
 
-            // Optional per-process named event for graceful shutdown
             string shutdownEventName = $"Local\\VacGoatStop_{Guid.NewGuid():N}";
             EventWaitHandle shutdownEvent = null;
             try
@@ -259,9 +460,8 @@ namespace VaccinationService
             proc.Exited += (sender, e) => HandleGoatExited(exeName, proc, pid);
 
             Helper.WriteToLog(
-                $"Started decoy '{exeName}' (PID {pid}, Session {sessionId}, WindowTitle='{envVars[VaccinePaths.EnvWindowTitle]}', WindowClass='{envVars[VaccinePaths.EnvWindowClass]}').");
+                $"Started decoy '{exeName}' (PID {pid}, Session {sessionId}, Path='{targetExePath}', WindowTitle='{envVars[VaccinePaths.EnvWindowTitle]}', WindowClass='{envVars[VaccinePaths.EnvWindowClass]}').");
 
-            // Guard against ultra-fast exit before event hookup
             if (proc.HasExited)
             {
                 HandleGoatExited(exeName, proc, pid);
@@ -270,7 +470,7 @@ namespace VaccinationService
 
         private void HandleGoatExited(string exeName, Process exitedProcess, int pid)
         {
-            if (_isShuttingDown) return;
+            if (_isShuttingDown || _isPaused) return;
 
             TrackedGoat tracked;
             bool shouldAlert = false;
@@ -282,11 +482,9 @@ namespace VaccinationService
                 if (!_trackedGoats.TryGetValue(exeName, out tracked))
                     return;
 
-                // Ignore stale exit callbacks from an older instance or an intentional stop
                 if (tracked.IntentionalStop || !ReferenceEquals(tracked.Process, exitedProcess))
                     return;
 
-                // Mark null so double-firing from Exited + health timer doesn't duplicate alerts
                 tracked.Process = null;
                 windowTitle = tracked.Profile?.WindowTitle;
 
@@ -301,7 +499,6 @@ namespace VaccinationService
                 }
                 tracked.LastKilledUtc = now;
 
-                // Gentle exponential backoff if malware is killing in a tight loop (max 30s)
                 if (tracked.RapidKillCount > 1)
                 {
                     int multiplier = Math.Min(1 << Math.Min(tracked.RapidKillCount - 1, 4), 15);
@@ -318,7 +515,7 @@ namespace VaccinationService
             int? exitCode = null;
             try { exitCode = exitedProcess.ExitCode; } catch { }
 
-            string suspectedKiller = KillerInvestigator.Investigate(pid, exeName);
+            string suspectedKiller = KillerInvestigator.Investigate(pid, exeName, _etwMonitor);
             string killerNote = string.IsNullOrEmpty(suspectedKiller) ? "" : $" Suspected killer: {suspectedKiller}.";
 
             Helper.WriteToLog(
@@ -341,14 +538,14 @@ namespace VaccinationService
                 _pipeServer?.Broadcast(evt);
             }
 
-            if (_config.AutoRespawnKilledGoats && !_isShuttingDown)
+            if (_config.AutoRespawnKilledGoats && !_isShuttingDown && !_isPaused)
             {
                 Task.Run(async () =>
                 {
                     try
                     {
                         await Task.Delay(respawnDelayMs).ConfigureAwait(false);
-                        if (_isShuttingDown) return;
+                        if (_isShuttingDown || _isPaused) return;
 
                         Helper.WriteToLog($"Respawning decoy '{exeName}' after {respawnDelayMs}ms delay...");
                         if (!File.Exists(tracked.ExecutablePath))
@@ -398,41 +595,87 @@ namespace VaccinationService
             _pipeServer?.Broadcast(evt);
         }
 
+        private void OnHoneyFileTampered(string filePath, string action, string suspectedCulprit)
+        {
+            if (_isShuttingDown) return;
+
+            string culpritNote = string.IsNullOrEmpty(suspectedCulprit) ? "" : $" Culprit: {suspectedCulprit}.";
+            var evt = NotificationEvent.Create(
+                NotificationEventTypes.HoneyFileTampered,
+                $"Ransomware honey-file '{Path.GetFileName(filePath)}' was {action}!{culpritNote}");
+            evt.FilePath = filePath;
+            evt.SuspectedKiller = suspectedCulprit;
+            evt.ActiveGoatCount = ActiveGoatCount;
+            _pipeServer?.Broadcast(evt);
+        }
+
+        private void OnDecoyPipeProbed(string pipeName, string callerInfo)
+        {
+            if (_isShuttingDown) return;
+
+            var evt = NotificationEvent.Create(
+                NotificationEventTypes.DecoyPipeProbed,
+                $"Tripwire decoy pipe '\\\\.\\pipe\\{pipeName}' was probed by {callerInfo}.");
+            evt.PipeName = pipeName;
+            evt.SuspectedKiller = callerInfo;
+            evt.ActiveGoatCount = ActiveGoatCount;
+            _pipeServer?.Broadcast(evt);
+        }
+
+        private void OnDecoyPortProbed(int port, string label, string callerInfo)
+        {
+            if (_isShuttingDown) return;
+
+            var evt = NotificationEvent.Create(
+                NotificationEventTypes.DecoyPortProbed,
+                $"Loopback decoy port 127.0.0.1:{port} ({label}) was probed by {callerInfo}.");
+            evt.Port = port;
+            evt.SuspectedKiller = callerInfo;
+            evt.ActiveGoatCount = ActiveGoatCount;
+            _pipeServer?.Broadcast(evt);
+        }
+
         private void OnHealthTimerElapsed(object sender, ElapsedEventArgs e)
         {
             if (_isShuttingDown) return;
 
             try
             {
-                List<KeyValuePair<string, TrackedGoat>> deadGoats = new List<KeyValuePair<string, TrackedGoat>>();
-                lock (_stateLock)
+                if (!_isPaused)
                 {
-                    foreach (var kv in _trackedGoats)
+                    var deadGoats = new List<KeyValuePair<string, TrackedGoat>>();
+                    lock (_stateLock)
                     {
-                        var g = kv.Value;
-                        if (g.IntentionalStop || g.Process == null) continue;
-                        try
+                        foreach (var kv in _trackedGoats)
                         {
-                            if (g.Process.HasExited)
+                            var g = kv.Value;
+                            if (g.IntentionalStop || g.Process == null) continue;
+                            try
+                            {
+                                if (g.Process.HasExited)
+                                    deadGoats.Add(kv);
+                            }
+                            catch
                             {
                                 deadGoats.Add(kv);
                             }
                         }
-                        catch
-                        {
-                            deadGoats.Add(kv);
-                        }
+                    }
+
+                    foreach (var dead in deadGoats)
+                    {
+                        HandleGoatExited(dead.Key, dead.Value.Process, dead.Value.ProcessId);
                     }
                 }
 
-                foreach (var dead in deadGoats)
-                {
-                    HandleGoatExited(dead.Key, dead.Value.Process, dead.Value.ProcessId);
-                }
+                // Periodically verify honey-file SHA-256 integrity
+                _honeyFileManager?.VerifyIntegrity();
 
-                // Send lightweight heartbeat so connected notifiers stay updated on active count
+                // Broadcast heartbeat with current status
                 var hb = NotificationEvent.Create(NotificationEventTypes.Heartbeat);
                 hb.ActiveGoatCount = ActiveGoatCount;
+                hb.IsPaused = _isPaused;
+                hb.ResumeAtUtc = _resumeAtUtc?.ToString("o");
                 _pipeServer?.Broadcast(hb);
             }
             catch (Exception ex)
@@ -445,7 +688,7 @@ namespace VaccinationService
         {
             base.OnSessionChange(changeDescription);
 
-            if (_isShuttingDown || _config == null || !_config.LaunchInUserSession)
+            if (_isShuttingDown || _isPaused || _config == null || !_config.LaunchInUserSession)
                 return;
 
             if (changeDescription.Reason == SessionChangeReason.SessionLogon ||
@@ -453,9 +696,8 @@ namespace VaccinationService
             {
                 Task.Run(async () =>
                 {
-                    // Allow user desktop/explorer a moment to initialize
                     await Task.Delay(3000).ConfigureAwait(false);
-                    if (_isShuttingDown) return;
+                    if (_isShuttingDown || _isPaused) return;
                     MigrateSessionZeroGoatsToUserSession();
                 });
             }
@@ -466,7 +708,7 @@ namespace VaccinationService
             int activeSession = UserSessionLauncher.GetActiveConsoleSessionId();
             if (activeSession <= 0) return;
 
-            List<TrackedGoat> toMigrate = new List<TrackedGoat>();
+            var toMigrate = new List<TrackedGoat>();
             lock (_stateLock)
             {
                 foreach (var g in _trackedGoats.Values)
@@ -488,7 +730,7 @@ namespace VaccinationService
                 try
                 {
                     StopTrackedGoatProcess(g);
-                    if (!_isShuttingDown)
+                    if (!_isShuttingDown && !_isPaused)
                     {
                         StartGoatProcess(g.Profile, g.ExecutablePath);
                     }
@@ -500,12 +742,68 @@ namespace VaccinationService
             }
         }
 
+        private void StopAllGoatsCleanly(bool deleteBinaries)
+        {
+            List<TrackedGoat> snapshot;
+            lock (_stateLock)
+            {
+                snapshot = _trackedGoats.Values.ToList();
+                foreach (var g in snapshot)
+                {
+                    g.IntentionalStop = true;
+                }
+                if (deleteBinaries)
+                {
+                    _trackedGoats.Clear();
+                }
+            }
+
+            foreach (var goat in snapshot)
+            {
+                StopTrackedGoatProcess(goat);
+
+                if (deleteBinaries)
+                {
+                    try
+                    {
+                        if (!string.IsNullOrEmpty(goat.ExecutablePath) && File.Exists(goat.ExecutablePath))
+                        {
+                            SecurityHelpers.EnsureNoReparsePointsInPath(goat.ExecutablePath);
+                            DeleteFileWithRetry(goat.ExecutablePath);
+
+                            // Clean up empty subdirectory inside BinariesDirectory
+                            string parentDir = Path.GetDirectoryName(goat.ExecutablePath);
+                            if (!string.IsNullOrEmpty(parentDir) &&
+                                !string.Equals(
+                                    Path.GetFullPath(parentDir).TrimEnd('\\'),
+                                    Path.GetFullPath(_config.BinariesDirectory).TrimEnd('\\'),
+                                    StringComparison.OrdinalIgnoreCase) &&
+                                Directory.Exists(parentDir) &&
+                                Directory.GetFileSystemEntries(parentDir).Length == 0)
+                            {
+                                Directory.Delete(parentDir, recursive: false);
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Helper.WriteToLog($"Failed to delete decoy binary '{goat.ExecutablePath}': {ex.Message}", "WARN");
+                    }
+                }
+            }
+        }
+
         public void CleanUp()
         {
             if (_isShuttingDown) return;
             _isShuttingDown = true;
 
             Helper.WriteToLog("VaccinationService shutting down and cleaning up...");
+
+            lock (_stateLock)
+            {
+                CancelPauseTimerNoLock();
+            }
 
             try
             {
@@ -526,46 +824,19 @@ namespace VaccinationService
             }
             catch { }
 
-            List<TrackedGoat> snapshot;
-            lock (_stateLock)
-            {
-                snapshot = _trackedGoats.Values.ToList();
-                foreach (var g in snapshot)
-                {
-                    g.IntentionalStop = true;
-                }
-                _trackedGoats.Clear();
-            }
-
-            foreach (var goat in snapshot)
-            {
-                StopTrackedGoatProcess(goat);
-
-                try
-                {
-                    if (!string.IsNullOrEmpty(goat.ExecutablePath) && File.Exists(goat.ExecutablePath))
-                    {
-                        SecurityHelpers.EnsureNoReparsePointsInPath(goat.ExecutablePath);
-                        DeleteFileWithRetry(goat.ExecutablePath);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Helper.WriteToLog($"Failed to delete decoy binary '{goat.ExecutablePath}': {ex.Message}", "WARN");
-                }
-            }
+            StopAllGoatsCleanly(deleteBinaries: true);
 
             if (_config != null && !string.IsNullOrEmpty(_config.BinariesDirectory))
             {
                 KillOrphanedGoatsInBinariesDir(_config.BinariesDirectory);
             }
 
-            try
-            {
-                _decoyFileManager?.CleanUp();
-                _decoyFileManager = null;
-            }
-            catch { }
+            try { _dummyPortManager?.Dispose(); _dummyPortManager = null; } catch { }
+            try { _mutexPipeManager?.Dispose(); _mutexPipeManager = null; } catch { }
+            try { _honeyFileManager?.Dispose(); _honeyFileManager = null; } catch { }
+            try { _decoyFileManager?.Dispose(); _decoyFileManager = null; } catch { }
+            try { _registryDecoyManager?.Dispose(); _registryDecoyManager = null; } catch { }
+            try { _etwMonitor?.Dispose(); _etwMonitor = null; } catch { }
 
             Helper.WriteToLog("VaccinationService cleanup complete.");
         }
@@ -574,11 +845,7 @@ namespace VaccinationService
         {
             if (goat == null) return;
 
-            try
-            {
-                goat.ShutdownEvent?.Set();
-            }
-            catch { }
+            try { goat.ShutdownEvent?.Set(); } catch { }
 
             var proc = goat.Process;
             if (proc != null)
@@ -587,7 +854,6 @@ namespace VaccinationService
                 {
                     if (!proc.HasExited)
                     {
-                        // Give graceful shutdown signal a brief window before force-killing
                         if (!proc.WaitForExit(500))
                         {
                             Helper.WriteToLog($"Terminating decoy '{goat.Profile?.ExecutableName}' (PID {goat.ProcessId}).");
@@ -596,10 +862,7 @@ namespace VaccinationService
                         }
                     }
                 }
-                catch (InvalidOperationException)
-                {
-                    // Already exited
-                }
+                catch (InvalidOperationException) { }
                 catch (Exception ex)
                 {
                     Helper.WriteToLog($"Error stopping PID {goat.ProcessId}: {ex.Message}", "WARN");
@@ -637,7 +900,7 @@ namespace VaccinationService
                         {
                             string execPath = mo["ExecutablePath"] as string;
                             if (string.IsNullOrEmpty(execPath))
-                                continue; // IMPORTANT: continue (not break!) when encountering system processes
+                                continue;
 
                             if (execPath.StartsWith(normalizedDir, StringComparison.OrdinalIgnoreCase))
                             {
@@ -650,10 +913,7 @@ namespace VaccinationService
                                 }
                             }
                         }
-                        catch
-                        {
-                            // Process exited concurrently or inaccessible
-                        }
+                        catch { }
                     }
                 }
             }

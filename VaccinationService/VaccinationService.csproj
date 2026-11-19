@@ -57,8 +57,12 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="DecoyFileManager.cs" />
+    <Compile Include="DummyPortListenerManager.cs" />
+    <Compile Include="EtwProcessMonitor.cs" />
     <Compile Include="Helper.cs" />
+    <Compile Include="HoneyFileManager.cs" />
     <Compile Include="KillerInvestigator.cs" />
+    <Compile Include="MutexAndPipeDecoyManager.cs" />
     <Compile Include="NamedPipeNotificationServer.cs" />
     <Compile Include="ProjectInstaller.cs">
       <SubType>Component</SubType>
@@ -66,6 +70,7 @@
     <Compile Include="ProjectInstaller.Designer.cs">
       <DependentUpon>ProjectInstaller.cs</DependentUpon>
     </Compile>
+    <Compile Include="RegistryDecoyManager.cs" />
     <Compile Include="Service1.cs">
       <SubType>Component</SubType>
     </Compile>

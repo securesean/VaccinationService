@@ -12,13 +12,15 @@ using VaccinationCommon;
 namespace VaccinationService
 {
     /// <summary>
-    /// Multi-client Named Pipe server that streams real-time security alerts from the
-    /// Session 0 Windows Service to user-land VaccinationNotifier instances in interactive sessions.
+    /// Bidirectional multi-client Named Pipe server that streams real-time security alerts
+    /// from the Session 0 Windows Service to user-land VaccinationNotifier instances AND receives
+    /// user commands (Pause / Gaming Mode, Resume, Status).
     /// </summary>
     public sealed class NamedPipeNotificationServer : IDisposable
     {
         private readonly string _pipeName;
-        private readonly Func<int> _activeGoatCountProvider;
+        private readonly Func<NotificationEvent> _helloFactory;
+        private readonly Action<IpcCommand> _onCommandReceived;
         private readonly object _clientsLock = new object();
         private readonly List<ClientConnection> _clients = new List<ClientConnection>();
         private CancellationTokenSource _cts;
@@ -34,7 +36,7 @@ namespace VaccinationService
             public ClientConnection(NamedPipeServerStream pipe)
             {
                 Pipe = pipe;
-                Writer = new StreamWriter(pipe, new UTF8Encoding(false)) { AutoFlush = true };
+                Writer = new StreamWriter(pipe, new UTF8Encoding(false), 1024, leaveOpen: true) { AutoFlush = true };
             }
 
             public void Dispose()
@@ -44,10 +46,14 @@ namespace VaccinationService
             }
         }
 
-        public NamedPipeNotificationServer(string pipeName, Func<int> activeGoatCountProvider)
+        public NamedPipeNotificationServer(
+            string pipeName,
+            Func<NotificationEvent> helloFactory,
+            Action<IpcCommand> onCommandReceived = null)
         {
             _pipeName = string.IsNullOrWhiteSpace(pipeName) ? VaccinePaths.PipeName : pipeName;
-            _activeGoatCountProvider = activeGoatCountProvider ?? (() => 0);
+            _helloFactory = helloFactory ?? (() => NotificationEvent.Create(NotificationEventTypes.ServiceHello));
+            _onCommandReceived = onCommandReceived;
         }
 
         public string PipeName => _pipeName;
@@ -116,16 +122,9 @@ namespace VaccinationService
                     "Vaccination Service is shutting down cleanly.");
                 Broadcast(stoppingEvt);
             }
-            catch
-            {
-                // Best effort
-            }
-
-            try
-            {
-                _cts.Cancel();
-            }
             catch { }
+
+            try { _cts.Cancel(); } catch { }
 
             lock (_clientsLock)
             {
@@ -136,11 +135,7 @@ namespace VaccinationService
                 _clients.Clear();
             }
 
-            try
-            {
-                _acceptTask?.Wait(1000);
-            }
-            catch { }
+            try { _acceptTask?.Wait(1000); } catch { }
         }
 
         private async Task AcceptLoopAsync(CancellationToken token)
@@ -154,7 +149,7 @@ namespace VaccinationService
                     await server.WaitForConnectionAsync(token).ConfigureAwait(false);
 
                     var client = new ClientConnection(server);
-                    server = null; // Ownership transferred
+                    server = null;
 
                     lock (_clientsLock)
                     {
@@ -163,14 +158,9 @@ namespace VaccinationService
 
                     Helper.WriteToLog("User-land VaccinationNotifier connected via IPC pipe.");
 
-                    // Send initial ServiceHello with current active decoy count
-                    var hello = NotificationEvent.Create(
-                        NotificationEventTypes.ServiceHello,
-                        "Connected to Vaccination Service.");
-                    hello.ActiveGoatCount = _activeGoatCountProvider();
-
                     try
                     {
+                        NotificationEvent hello = _helloFactory();
                         lock (client.WriteLock)
                         {
                             client.Writer.WriteLine(hello.ToJsonLine());
@@ -182,8 +172,7 @@ namespace VaccinationService
                         continue;
                     }
 
-                    // Monitor client disconnect asynchronously in the background
-                    _ = Task.Run(() => MonitorClientDisconnectAsync(client, token), token);
+                    _ = Task.Run(() => ReadClientCommandsAsync(client, token), token);
                 }
                 catch (OperationCanceledException)
                 {
@@ -202,17 +191,34 @@ namespace VaccinationService
             }
         }
 
-        private async Task MonitorClientDisconnectAsync(ClientConnection client, CancellationToken token)
+        private async Task ReadClientCommandsAsync(ClientConnection client, CancellationToken token)
         {
-            var buffer = new byte[256];
             try
             {
-                while (!token.IsCancellationRequested && client.Pipe.IsConnected)
+                using (var reader = new StreamReader(client.Pipe, new UTF8Encoding(false), false, 1024, leaveOpen: true))
                 {
-                    int bytesRead = await client.Pipe.ReadAsync(buffer, 0, buffer.Length, token).ConfigureAwait(false);
-                    if (bytesRead == 0)
+                    while (!token.IsCancellationRequested && client.Pipe.IsConnected)
                     {
-                        break; // Client disconnected cleanly
+                        string line = await ReadLineWithCancellationAsync(reader, token).ConfigureAwait(false);
+                        if (line == null)
+                            break;
+
+                        if (string.IsNullOrWhiteSpace(line))
+                            continue;
+
+                        try
+                        {
+                            var cmd = IpcCommand.FromJsonLine(line);
+                            if (cmd != null && !string.IsNullOrWhiteSpace(cmd.Command))
+                            {
+                                Helper.WriteToLog($"Received IPC command from notifier: {cmd.Command} (DurationMinutes={cmd.DurationMinutes})");
+                                _onCommandReceived?.Invoke(cmd);
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Helper.WriteToLog($"Malformed IPC command ignored: {ex.Message}", "WARN");
+                        }
                     }
                 }
             }
@@ -223,6 +229,19 @@ namespace VaccinationService
             finally
             {
                 RemoveClient(client);
+            }
+        }
+
+        private static async Task<string> ReadLineWithCancellationAsync(StreamReader reader, CancellationToken token)
+        {
+            var readTask = reader.ReadLineAsync();
+            var cancelTcs = new TaskCompletionSource<bool>();
+            using (token.Register(() => cancelTcs.TrySetResult(true)))
+            {
+                Task completed = await Task.WhenAny(readTask, cancelTcs.Task).ConfigureAwait(false);
+                if (completed == cancelTcs.Task)
+                    throw new OperationCanceledException(token);
+                return await readTask.ConfigureAwait(false);
             }
         }
 
@@ -239,8 +258,6 @@ namespace VaccinationService
 
         private NamedPipeServerStream CreateSecuredPipeServer()
         {
-            // Apply cross-session PipeSecurity when running as LocalSystem / non-interactive service
-            // so Session 1 user-land VaccinationNotifier instances can connect without Access Denied.
             bool needsCrossSessionAcl = !Environment.UserInteractive || (WindowsIdentity.GetCurrent()?.IsSystem ?? false);
 
             if (needsCrossSessionAcl)
