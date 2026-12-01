@@ -68,9 +68,14 @@ namespace VaccinationService.Tests
             RunTest("VersionAndIconResourceStamping", () => TestVersionAndIconStamping(goatTemplate));
             RunTest("GoatExeStealthWindowImpersonation", () => TestGoatStealthWindow(goatTemplate));
             RunTest("RegistryDecoySafetyAndRollback", TestRegistryDecoyManager);
+            RunTest("DecoyFilesAndDirectoriesSafetyWatchAndCleanup", TestDecoyFilesAndDirectories);
             RunTest("MutexAndTripwirePipeDecoys", TestMutexAndPipeDecoys);
             RunTest("HoneyFileDeploymentAndTamperAlert", TestHoneyFiles);
             RunTest("DummyPortListenerAndPidAttribution", TestDummyPortListener);
+            RunTest("SuppressionStorePersistenceAndMatching", TestSuppressionStore);
+            RunTest("ToastButtonsAndIconsXmlGeneration", TestToastActionsAndIcons);
+            RunTest("ServiceInstallAndUninstallFileOperations", TestServiceInstallAndUninstall);
+            RunTest("ProcessForensicsInspectSuspendDumpAndTerminate", () => TestProcessForensics(goatTemplate));
             RunTest("EndToEndServiceKillRespawnAndGamingMode", () => TestEndToEndService(goatTemplate));
 
             Console.WriteLine($"\n=== Results: {_passed} passed, {_failed} failed ===");
@@ -132,14 +137,23 @@ namespace VaccinationService.Tests
         {
             var original = VaccineConfig.CreateDefault();
             Assert(original.Goats.Count >= 5, "Default config should include multiple goat profiles");
+            Assert(original.DecoyFiles.Count >= 15, "Default config should include curated decoy sentinel files");
+            Assert(original.DecoyDirectories.Count >= 20, "Default config should include curated decoy directories");
             Assert(original.DecoyRegistryKeys.Count >= 3, "Default config should include decoy registry keys");
             Assert(original.DecoyMutexes.Count >= 2, "Default config should include decoy mutexes");
             Assert(original.DecoyPipes.Count >= 2, "Default config should include decoy pipes");
             Assert(original.HoneyFileNames.Count >= 2, "Default config should include honey-file names");
             Assert(original.DummyPorts.Count >= 1, "Default config should include dummy ports");
+            Assert(original.AttributionDelayMs == 3000, $"Default AttributionDelayMs should be 3000, got {original.AttributionDelayMs}");
 
             string json = VaccineConfig.Serialize(original);
             var parsed = VaccineConfig.Deserialize(json);
+            Assert(parsed.AttributionDelayMs == 3000, $"Parsed AttributionDelayMs should be 3000, got {parsed.AttributionDelayMs}");
+            var legacyParsed = VaccineConfig.Deserialize("{}");
+            Assert(legacyParsed.AttributionDelayMs == 3000, $"Legacy config missing AttributionDelayMs should default to 3000, got {legacyParsed.AttributionDelayMs}");
+            Assert(legacyParsed.DecoyDirectories != null && legacyParsed.DecoyDirectories.Count == 0, "Legacy config missing DecoyDirectories should deserialize to empty list");
+            Assert(parsed.DecoyFiles.Count == original.DecoyFiles.Count, "DecoyFiles count mismatch after round-trip");
+            Assert(parsed.DecoyDirectories.Count == original.DecoyDirectories.Count, "DecoyDirectories count mismatch after round-trip");
             Assert(parsed.Goats.Count == original.Goats.Count, "Goat count mismatch after round-trip");
             AssertEqual(original.Goats[0].ExecutableName, parsed.Goats[0].ExecutableName, "First goat exe");
             AssertEqual(original.Goats[0].Subdirectory, parsed.Goats[0].Subdirectory, "First goat subdir");
@@ -372,6 +386,88 @@ namespace VaccinationService.Tests
             }
         }
 
+        private static void TestDecoyFilesAndDirectories()
+        {
+            // Verify forbidden system/root paths are strictly blocked
+            Assert(DecoyFileManager.IsForbiddenPath(@"C:\"), "Volume root must be forbidden");
+            Assert(DecoyFileManager.IsForbiddenPath(@"C:\Windows\System32\vboxhook.dll"), "System32 must be forbidden");
+            Assert(DecoyFileManager.IsForbiddenPath(@"C:\Windows\SysWOW64\SbieDll.dll"), "SysWOW64 must be forbidden");
+            Assert(!DecoyFileManager.IsForbiddenPath(@"C:\INTERNAL\__empty"), "C:\\INTERNAL\\__empty should be allowed");
+            Assert(!DecoyFileManager.IsForbiddenPath(@"%ProgramFiles%\Oracle\VirtualBox Guest Additions"),
+                "%ProgramFiles% VirtualBox path should be allowed");
+
+            // Verify every default config decoy path passes safety validation
+            var defaults = VaccineConfig.CreateDefault();
+            foreach (string f in defaults.DecoyFiles)
+            {
+                Assert(!DecoyFileManager.IsForbiddenPath(f), $"Default DecoyFile '{f}' must not be forbidden");
+            }
+            foreach (string d in defaults.DecoyDirectories)
+            {
+                Assert(!DecoyFileManager.IsForbiddenPath(d), $"Default DecoyDirectory '{d}' must not be forbidden");
+            }
+
+            string tempRoot = Path.Combine(Path.GetTempPath(), "VacDecoyFs_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempRoot);
+
+            // Pre-existing file and directory must NOT be deleted on CleanUp
+            string existingDir = Path.Combine(tempRoot, "ExistingTool");
+            Directory.CreateDirectory(existingDir);
+            string existingFile = Path.Combine(existingDir, "keep.txt");
+            File.WriteAllText(existingFile, "pre-existing user file");
+
+            string decoyFile1 = Path.Combine(tempRoot, "cuckoo", "agent.py");
+            string decoyFile2 = Path.Combine(tempRoot, "cuckoo", "dll", "cuckoomon.dll");
+            string decoyDir1 = Path.Combine(tempRoot, "Oracle", "VirtualBox Guest Additions");
+            string decoyDir2 = Path.Combine(tempRoot, "cuckoo");
+
+            var tamperedPaths = new ConcurrentQueue<string>();
+            var tamperSignal = new ManualResetEventSlim(false);
+
+            try
+            {
+                using (var mgr = new DecoyFileManager((path, action, culprit) =>
+                {
+                    tamperedPaths.Enqueue(path);
+                    tamperSignal.Set();
+                }, attributionDelayMs: 0))
+                {
+                    mgr.Deploy(
+                        new[] { decoyFile1, decoyFile2, existingFile, @"C:\Windows\System32\should_skip.dll" },
+                        new[] { decoyDir1, decoyDir2, existingDir });
+
+                    Assert(File.Exists(decoyFile1), "decoyFile1 should be created");
+                    Assert(File.Exists(decoyFile2), "decoyFile2 should be created");
+                    Assert(Directory.Exists(decoyDir1), "decoyDir1 should be created");
+                    Assert(mgr.DeployedFileCount == 2, $"Expected 2 newly created decoy files, got {mgr.DeployedFileCount}");
+
+                    // Delete decoy directory -> should fire tamper alert & RestoreFile should recreate it as a directory
+                    Directory.Delete(decoyDir1);
+                    Assert(tamperSignal.Wait(3000), "Deleting decoy directory should trigger tamper alert");
+                    var dirRestore = mgr.RestoreFile(decoyDir1);
+                    Assert(dirRestore.Item1 && Directory.Exists(decoyDir1), "RestoreFile should recreate deleted decoy directory");
+
+                    // Delete decoy file -> should fire tamper alert & RestoreFile should recreate it as a file
+                    tamperSignal.Reset();
+                    File.Delete(decoyFile1);
+                    Assert(tamperSignal.Wait(3000), "Deleting decoy file should trigger tamper alert");
+                    var fileRestore = mgr.RestoreFile(decoyFile1);
+                    Assert(fileRestore.Item1 && File.Exists(decoyFile1), "RestoreFile should recreate deleted decoy file");
+
+                    mgr.CleanUp();
+
+                    Assert(!File.Exists(decoyFile1) && !File.Exists(decoyFile2), "Created 0-byte decoy files should be cleaned up");
+                    Assert(!Directory.Exists(Path.Combine(tempRoot, "cuckoo")), "Empty created cuckoo directory tree should be cleaned up");
+                    Assert(!Directory.Exists(Path.Combine(tempRoot, "Oracle")), "Empty created Oracle directory tree should be cleaned up");
+                    Assert(Directory.Exists(existingDir) && File.Exists(existingFile), "Pre-existing user directory and file must remain untouched");
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
+            }
+        }
+
         private static void TestMutexAndPipeDecoys()
         {
             string mutexName = @"Local\VacTestMutex_" + Guid.NewGuid().ToString("N");
@@ -383,7 +479,7 @@ namespace VaccinationService.Tests
             using (var mgr = new MutexAndPipeDecoyManager((pipe, caller) =>
             {
                 probedPipe = pipe;
-                probedCaller = caller;
+                probedCaller = caller?.Summary;
                 probedEvt.Set();
             }, alertCooldownSeconds: 0))
             {
@@ -424,7 +520,7 @@ namespace VaccinationService.Tests
                 {
                     tamperedFile = path;
                     tamperEvt.Set();
-                }, alertCooldownSeconds: 0))
+                }, alertCooldownSeconds: 0, attributionDelayMs: 0))
                 {
                     mgr.Deploy(new[] { tempDir }, new[] { "!_00_canary.docx", "!_00_canary.pdf" }, enableSacl: false);
                     Assert(mgr.DeployedCount == 2, $"Expected 2 honey-files, got {mgr.DeployedCount}");
@@ -471,7 +567,7 @@ namespace VaccinationService.Tests
             using (var mgr = new DummyPortListenerManager((port, label, caller) =>
             {
                 alertedPort = port;
-                alertedCaller = caller;
+                alertedCaller = caller?.Summary;
                 probedEvt.Set();
             }, alertCooldownSeconds: 0))
             {
@@ -497,6 +593,246 @@ namespace VaccinationService.Tests
                 catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AccessDenied)
                 {
                     Console.Write("(loopback client socket blocked by sandbox; listener bind verified) ");
+                }
+            }
+        }
+
+        private static void TestSuppressionStore()
+        {
+            string tempFile = Path.Combine(Path.GetTempPath(), "VacSuppress_" + Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                var store = new SuppressionStore(tempFile);
+                Assert(!store.IsSuppressed(NotificationEventTypes.GoatKilled, "Chupacabra.exe", "Wireshark.exe"),
+                    "Rule should not exist initially");
+
+                var added = store.AddRule(NotificationEventTypes.GoatKilled, "Chupacabra.exe", "Wireshark.exe");
+                Assert(store.IsSuppressed(NotificationEventTypes.GoatKilled, @"C:\Tools\Chupacabra.exe", "Wireshark.exe"),
+                    "Rule should match same actor basename & target");
+                Assert(!store.IsSuppressed(NotificationEventTypes.GoatKilled, "Other.exe", "Wireshark.exe"),
+                    "Rule should not match different actor");
+
+                // Reload from disk to verify persistence
+                var reloaded = new SuppressionStore(tempFile);
+                Assert(reloaded.GetRules().Count == 1, "Expected 1 persisted rule");
+                Assert(reloaded.IsSuppressed(NotificationEventTypes.GoatKilled, "Chupacabra.exe", "Wireshark.exe"),
+                    "Reloaded store should still suppress matching alert");
+
+                Assert(reloaded.RemoveRule(added.Id), "RemoveRule should succeed");
+                Assert(!reloaded.IsSuppressed(NotificationEventTypes.GoatKilled, "Chupacabra.exe", "Wireshark.exe"),
+                    "Removed rule should no longer suppress");
+            }
+            finally
+            {
+                if (File.Exists(tempFile)) File.Delete(tempFile);
+            }
+        }
+
+        private static void TestToastActionsAndIcons()
+        {
+            string iconsDir = Path.Combine(Path.GetTempPath(), "VacIcons_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var uris = VaccinationNotifier.ToastIconGenerator.EnsureIcons(iconsDir);
+                Assert(File.Exists(Path.Combine(iconsDir, "suspend.png")), "suspend.png should be generated");
+                Assert(File.Exists(Path.Combine(iconsDir, "terminate.png")), "terminate.png should be generated");
+                Assert(File.Exists(Path.Combine(iconsDir, "info.png")), "info.png should be generated");
+                Assert(File.Exists(Path.Combine(iconsDir, "suppress.png")), "suppress.png should be generated");
+                Assert(File.Exists(Path.Combine(iconsDir, "isolate.png")), "isolate.png should be generated");
+                Assert(File.Exists(Path.Combine(iconsDir, "folder.png")), "folder.png should be generated");
+                Assert(File.Exists(Path.Combine(iconsDir, "restore.png")), "restore.png should be generated");
+                Assert(File.Exists(Path.Combine(iconsDir, "restart.png")), "restart.png should be generated");
+                Assert(File.Exists(Path.Combine(iconsDir, "logs.png")), "logs.png should be generated");
+                Assert(File.Exists(Path.Combine(iconsDir, "shadows.png")), "shadows.png should be generated");
+
+                var buttons = new List<VaccinationNotifier.ToastActionButton>
+                {
+                    new VaccinationNotifier.ToastActionButton { Content = "Suspend", Arguments = "action=suspend&pid=1234", ImageUri = uris.SuspendUri },
+                    new VaccinationNotifier.ToastActionButton { Content = "Terminate", Arguments = "action=terminate&pid=1234", ImageUri = uris.TerminateUri },
+                    new VaccinationNotifier.ToastActionButton { Content = "VT", Arguments = "action=info&pid=1234", ImageUri = uris.InfoUri },
+                    new VaccinationNotifier.ToastActionButton { Content = "Don't Show", Arguments = "action=suppress&pid=1234", ImageUri = uris.SuppressUri }
+                };
+
+                string xml = VaccinationNotifier.ToastSender.BuildToastXml(
+                    "Vaccination Alert", "Wireshark.exe killed", "Killer: test.exe", buttons, "action=info&pid=1234", isUrgent: true);
+
+                Assert(xml.Contains("content=\"Suspend\"") && xml.Contains("suspend.png"), "Suspend button & icon missing");
+                Assert(xml.Contains("content=\"Terminate\"") && xml.Contains("terminate.png"), "Terminate button & icon missing");
+                Assert(xml.Contains("content=\"VT\"") && xml.Contains("info.png"), "VT button & icon missing");
+                Assert(xml.Contains("content=\"Don&apos;t Show\"") && xml.Contains("suppress.png"), "Don't Show button & icon missing");
+            }
+            finally
+            {
+                if (Directory.Exists(iconsDir)) Directory.Delete(iconsDir, true);
+            }
+        }
+
+        private static void TestServiceInstallAndUninstall()
+        {
+            // Verify InstallDirectory uses standard ProgramFiles environment variable
+            string programFiles = Environment.GetEnvironmentVariable("ProgramFiles");
+            Assert(!string.IsNullOrWhiteSpace(programFiles), "ProgramFiles environment variable should be set");
+            string expectedInstallDir = Path.Combine(programFiles, VaccinePaths.ServiceName);
+            AssertEqual(expectedInstallDir, VaccinePaths.InstallDirectory, "VaccinePaths.InstallDirectory");
+
+            // Verify CLI argument parsing
+            Assert(ServiceInstallManager.ParseAction(new[] { "-Install" }) == ServiceCliAction.Install, "-Install should parse as Install");
+            Assert(ServiceInstallManager.ParseAction(new[] { "-install" }) == ServiceCliAction.Install, "-install should be case-insensitive");
+            Assert(ServiceInstallManager.ParseAction(new[] { "--install" }) == ServiceCliAction.Install, "--install should parse as Install");
+            Assert(ServiceInstallManager.ParseAction(new[] { "-Uninstall" }) == ServiceCliAction.Uninstall, "-Uninstall should parse as Uninstall");
+            Assert(ServiceInstallManager.ParseAction(new[] { "-uninstall" }) == ServiceCliAction.Uninstall, "-uninstall should be case-insensitive");
+            Assert(ServiceInstallManager.ParseAction(new[] { "--uninstall" }) == ServiceCliAction.Uninstall, "--uninstall should parse as Uninstall");
+            Assert(ServiceInstallManager.ParseAction(new[] { "--console" }) == ServiceCliAction.RunConsole, "--console should parse as RunConsole");
+            Assert(ServiceInstallManager.ParseAction(new[] { "--help" }) == ServiceCliAction.Help, "--help should parse as Help");
+            Assert(ServiceInstallManager.ParseAction(Array.Empty<string>()) == ServiceCliAction.RunDefault, "Empty args should parse as RunDefault");
+
+            bool threwConflict = false;
+            try { ServiceInstallManager.ParseAction(new[] { "-Install", "-Uninstall" }); }
+            catch (ArgumentException) { threwConflict = true; }
+            Assert(threwConflict, "Passing both -Install and -Uninstall should throw ArgumentException");
+
+            // Verify SCM binary path quoting for paths containing spaces
+            string sampleInstalledExe = Path.Combine(expectedInstallDir, "VaccinationService.exe");
+            AssertEqual("\"" + sampleInstalledExe + "\"",
+                ServiceInstallManager.BuildServiceBinaryPath(sampleInstalledExe),
+                "Quoted SCM binary path");
+
+            // Verify copying local files to an install directory and deleting all files on uninstall
+            string tempRoot = Path.Combine(Path.GetTempPath(), "VacInstallTest_" + Guid.NewGuid().ToString("N"));
+            string sourceDir = Path.Combine(tempRoot, "BuildOutput");
+            string installDir = Path.Combine(tempRoot, "Program Files", "VaccinationService");
+            Directory.CreateDirectory(sourceDir);
+
+            try
+            {
+                File.WriteAllText(Path.Combine(sourceDir, "VaccinationService.exe"), "EXE_PAYLOAD");
+                File.WriteAllText(Path.Combine(sourceDir, "VaccinationService.exe.config"), "<configuration />");
+                File.WriteAllText(Path.Combine(sourceDir, "VaccinationCommon.dll"), "DLL_PAYLOAD");
+                File.WriteAllText(Path.Combine(sourceDir, "GoatExe.exe"), "GOAT_PAYLOAD");
+
+                string installedExe = ServiceInstallManager.CopyLocalFilesToInstallDirectory(
+                    sourceDir,
+                    installDir,
+                    "VaccinationService.exe",
+                    out int copiedCount);
+
+                Assert(copiedCount == 4, $"Expected 4 files copied, got {copiedCount}");
+                AssertEqual(Path.Combine(installDir, "VaccinationService.exe"), installedExe, "Installed exe path");
+                Assert(File.Exists(Path.Combine(installDir, "VaccinationService.exe")), "Service exe should exist in install dir");
+                Assert(File.Exists(Path.Combine(installDir, "VaccinationService.exe.config")), "Config should exist in install dir");
+                Assert(File.Exists(Path.Combine(installDir, "VaccinationCommon.dll")), "Common DLL should exist in install dir");
+                Assert(File.Exists(Path.Combine(installDir, "GoatExe.exe")), "GoatExe should exist in install dir");
+
+                // Re-running copy from installDir to installDir should succeed without error
+                string sameDirExe = ServiceInstallManager.CopyLocalFilesToInstallDirectory(
+                    installDir,
+                    installDir,
+                    "VaccinationService.exe",
+                    out int sameDirCopied);
+                Assert(sameDirCopied == 0, $"Expected 0 files copied when source == installDir, got {sameDirCopied}");
+                AssertEqual(installedExe, sameDirExe, "Same-dir installed exe path");
+
+                // Mark a file ReadOnly to ensure uninstall handles read-only files cleanly
+                File.SetAttributes(Path.Combine(installDir, "VaccinationCommon.dll"), FileAttributes.ReadOnly);
+
+                // Verify Uninstall removes all files and the install directory
+                int removedCount = ServiceInstallManager.RemoveInstallDirectoryFiles(
+                    installDir,
+                    Path.Combine(sourceDir, "VaccinationService.exe"),
+                    scheduleDeferredCleanupIfLocked: false,
+                    out bool deferred);
+
+                Assert(!deferred, "Deferred cleanup should not be needed when running outside install dir");
+                Assert(removedCount == 4, $"Expected 4 files removed, got {removedCount}");
+                Assert(!Directory.Exists(installDir), "Install directory should be removed after uninstall");
+
+                // Safety guardrail: refusing to delete ProgramFiles root
+                bool threwRootGuard = false;
+                try
+                {
+                    ServiceInstallManager.RemoveInstallDirectoryFiles(programFiles, null, false, out _);
+                }
+                catch (InvalidOperationException)
+                {
+                    threwRootGuard = true;
+                }
+                Assert(threwRootGuard, "RemoveInstallDirectoryFiles must refuse to delete ProgramFiles root");
+            }
+            finally
+            {
+                for (int i = 0; i < 5 && Directory.Exists(tempRoot); i++)
+                {
+                    try { Directory.Delete(tempRoot, true); break; }
+                    catch { Thread.Sleep(100); }
+                }
+            }
+        }
+
+        private static void TestProcessForensics(string goatTemplate)
+        {
+            // Verify critical system process safeguard
+            Assert(ProcessForensicsService.IsProtectedSystemProcess(4, "System"), "PID 4 System must be protected");
+            Assert(ProcessForensicsService.IsProtectedSystemProcess(9999, "lsass.exe"), "lsass.exe must be protected");
+            Assert(ProcessForensicsService.IsProtectedSystemProcess(9999, "csrss.exe"), "csrss.exe must be protected");
+            Assert(ProcessForensicsService.IsProtectedSystemProcess(9999, "VaccinationService.exe"), "VaccinationService.exe must be protected");
+            Assert(!ProcessForensicsService.IsProtectedSystemProcess(9999, "malware_sample.exe"), "Non-system exe should not be protected");
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "VacForensics_" + Guid.NewGuid().ToString("N"));
+            string dumpsDir = Path.Combine(tempDir, "Dumps");
+            Directory.CreateDirectory(tempDir);
+            Process target = null;
+
+            try
+            {
+                string sampleExe = Path.Combine(tempDir, "TestSuspect.exe");
+                File.Copy(goatTemplate, sampleExe, overwrite: true);
+
+                target = Process.Start(new ProcessStartInfo
+                {
+                    FileName = sampleExe,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                });
+                Assert(target != null, "Failed to start test suspect process");
+                Thread.Sleep(250);
+
+                // 1. InspectProcess: verify SHA-256, Process Tree, Modules, Risk Indicators
+                var report = ProcessForensicsService.InspectProcess(target.Id, sampleExe);
+                Assert(report.Pid == target.Id, "Inspected PID mismatch");
+                Assert(report.IsStillRunning, "Target process should be reported as running");
+                Assert(!string.IsNullOrWhiteSpace(report.Sha256) && report.Sha256.Length == 64, "SHA-256 should be 64 hex chars");
+                Assert(report.ProcessTree.Count >= 1, "Process tree should include at least the target process");
+                Assert(report.Modules.Count >= 1, "Loaded modules list should not be empty");
+                Assert(report.RiskIndicators.Count >= 1, "Risk indicators should be populated");
+
+                // 2. SuspendAndDumpProcess: freeze process and verify valid MDMP minidump written
+                var dumpRes = ProcessForensicsService.SuspendAndDumpProcess(target.Id, dumpsDir);
+                Assert(dumpRes.Item1, "SuspendAndDumpProcess failed: " + dumpRes.Item3);
+                Assert(!string.IsNullOrEmpty(dumpRes.Item2) && File.Exists(dumpRes.Item2), "Dump file should exist on disk");
+
+                byte[] header = new byte[4];
+                using (var fs = File.OpenRead(dumpRes.Item2))
+                {
+                    Assert(fs.Read(header, 0, 4) == 4, "Dump file too small");
+                }
+                AssertEqual("MDMP", Encoding.ASCII.GetString(header), "MiniDump magic header");
+
+                // 3. TerminateProcessByPid: verify clean termination
+                var termRes = ProcessForensicsService.TerminateProcessByPid(target.Id);
+                Assert(termRes.Item1, "TerminateProcessByPid failed: " + termRes.Item2);
+                Assert(target.WaitForExit(3000), "Target process should have exited after TerminateProcessByPid");
+            }
+            finally
+            {
+                if (target != null)
+                {
+                    try { if (!target.HasExited) target.Kill(); target.WaitForExit(2000); } catch { }
+                    target.Dispose();
+                }
+                for (int i = 0; i < 5 && Directory.Exists(tempDir); i++)
+                {
+                    try { Directory.Delete(tempDir, true); break; }
+                    catch { Thread.Sleep(150); }
                 }
             }
         }
@@ -635,8 +971,9 @@ namespace VaccinationService.Tests
                 IntPtr wsHwnd = WaitForWindow(config.Goats[0].WindowClass, config.Goats[0].WindowTitle, 3000);
                 Assert(wsHwnd != IntPtr.Zero, "Deployed Wireshark stealth window not found via FindWindowW");
 
-                // Test external kill -> GoatKilled alert -> auto-respawn
+                // Test external kill -> 3s Sysmon attribution wait -> GoatKilled alert -> auto-respawn
                 int originalWsPid = controller.GetActiveGoatPids()["Wireshark.exe"];
+                var killSw = Stopwatch.StartNew();
                 using (var victim = Process.GetProcessById(originalWsPid))
                 {
                     victim.Kill();
@@ -647,8 +984,11 @@ namespace VaccinationService.Tests
                     receivedEvents,
                     e => e.EventType == NotificationEventTypes.GoatKilled &&
                          string.Equals(e.ProcessName, "Wireshark.exe", StringComparison.OrdinalIgnoreCase),
-                    5000);
+                    8000);
+                killSw.Stop();
                 Assert(killedEvt != null && killedEvt.ProcessId == originalWsPid, "Did not receive expected GoatKilled event");
+                Assert(killSw.ElapsedMilliseconds >= 2500,
+                    $"Expected ~3s attribution delay before GoatKilled alert, got {killSw.ElapsedMilliseconds}ms");
 
                 var respawnEvt = WaitForEvent(
                     receivedEvents,
@@ -668,7 +1008,7 @@ namespace VaccinationService.Tests
                 string honeyPdf = Path.Combine(honeyDir, "!_00_canary_e2e.pdf");
                 File.SetAttributes(honeyPdf, FileAttributes.Normal);
                 File.WriteAllText(honeyPdf, "SIMULATED_RANSOMWARE");
-                var honeyEvt = WaitForEvent(receivedEvents, e => e.EventType == NotificationEventTypes.HoneyFileTampered, 3000);
+                var honeyEvt = WaitForEvent(receivedEvents, e => e.EventType == NotificationEventTypes.HoneyFileTampered, 7000);
                 Assert(honeyEvt != null, "Honey-file alert should still fire during Gaming / Pause Mode");
 
                 // Test Resume via IPC command
@@ -676,6 +1016,14 @@ namespace VaccinationService.Tests
                 var resumedEvt = WaitForEvent(receivedEvents, e => e.EventType == NotificationEventTypes.ServiceResumed, 5000);
                 Assert(resumedEvt != null && !resumedEvt.IsPaused && !controller.IsPaused, "Service did not resume");
                 Assert(controller.ActiveGoatCount == 2, $"Expected 2 active goats after Resume, got {controller.ActiveGoatCount}");
+
+                // Test DecoyFileTampered -> RestoreDecoyFile IPC command
+                File.Delete(decoyFile);
+                var decoyTamperEvt = WaitForEvent(receivedEvents, e => e.EventType == NotificationEventTypes.DecoyFileTampered, 7000);
+                Assert(decoyTamperEvt != null, "Expected DecoyFileTampered IPC event after deleting sentinel file");
+                clientWriter.WriteLine(new IpcCommand { Command = IpcCommandTypes.RestoreDecoyFile, TargetImagePath = decoyFile }.ToJsonLine());
+                var restoreRes = WaitForEvent(receivedEvents, e => e.EventType == NotificationEventTypes.ActionResult && e.ActionSucceeded, 3000);
+                Assert(restoreRes != null && File.Exists(decoyFile), "RestoreDecoyFile should recreate sentinel file");
 
                 // Clean shutdown
                 controller.CleanUp();

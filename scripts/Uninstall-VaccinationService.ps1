@@ -1,49 +1,21 @@
 <#
 .SYNOPSIS
-    Stops and removes VaccinationService and VaccinationNotifier.
+    Stops and removes VaccinationService, VaccinationNotifier, and all installed binaries.
+.DESCRIPTION
+    Wrapper around the root uninstall.ps1 script so existing references to
+    scripts\Uninstall-VaccinationService.ps1 continue to work seamlessly.
 #>
 [CmdletBinding()]
 param(
-    [string]$InstallDir = "C:\Program Files\VaccinationService",
+    [string]$InstallDir = (Join-Path $env:ProgramFiles "VaccinationService"),
     [switch]$RemoveData
 )
 
 $ErrorActionPreference = "Stop"
 
-$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
-if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    throw "Please run Uninstall-VaccinationService.ps1 from an elevated (Administrator) PowerShell prompt."
+$rootUninstall = Join-Path (Split-Path -Parent $PSScriptRoot) "uninstall.ps1"
+if (-not (Test-Path $rootUninstall)) {
+    throw "Could not find '$rootUninstall'."
 }
 
-$notifierExe = Join-Path $InstallDir "VaccinationNotifier.exe"
-if (Test-Path $notifierExe) {
-    Write-Host "Removing VaccinationNotifier autostart entry..."
-    & $notifierExe --uninstall-autostart
-}
-
-Write-Host "Stopping VaccinationNotifier..."
-Get-Process -Name "VaccinationNotifier" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-
-$svc = Get-Service -Name "VaccinationService" -ErrorAction SilentlyContinue
-if ($svc) {
-    Write-Host "Stopping VaccinationService..."
-    Stop-Service -Name "VaccinationService" -Force -ErrorAction SilentlyContinue
-    Write-Host "Deleting VaccinationService..."
-    sc.exe delete VaccinationService | Out-Null
-    Start-Sleep -Seconds 2
-}
-
-if (Test-Path $InstallDir) {
-    Write-Host "Removing '$InstallDir'..."
-    Remove-Item -Path $InstallDir -Recurse -Force -ErrorAction SilentlyContinue
-}
-
-if ($RemoveData) {
-    $dataDir = Join-Path $env:ProgramData "VaccinationService"
-    if (Test-Path $dataDir) {
-        Write-Host "Removing '$dataDir'..."
-        Remove-Item -Path $dataDir -Recurse -Force -ErrorAction SilentlyContinue
-    }
-}
-
-Write-Host "VaccinationService uninstalled."
+& $rootUninstall -InstallDir $InstallDir -RemoveData:$RemoveData

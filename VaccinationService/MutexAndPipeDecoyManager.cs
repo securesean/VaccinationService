@@ -24,7 +24,7 @@ namespace VaccinationService
         private readonly List<Task> _pipeTasks = new List<Task>();
         private readonly ConcurrentDictionary<string, DateTime> _lastPipeAlertUtc =
             new ConcurrentDictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
-        private readonly Action<string, string> _onPipeProbed;
+        private readonly Action<string, ActorAttribution> _onPipeProbed;
         private readonly int _alertCooldownSeconds;
         private CancellationTokenSource _cts;
         private bool _disposed;
@@ -33,7 +33,7 @@ namespace VaccinationService
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetNamedPipeClientProcessId(IntPtr Pipe, out uint ClientProcessId);
 
-        public MutexAndPipeDecoyManager(Action<string, string> onPipeProbed, int alertCooldownSeconds = 10)
+        public MutexAndPipeDecoyManager(Action<string, ActorAttribution> onPipeProbed, int alertCooldownSeconds = 10)
         {
             _onPipeProbed = onPipeProbed;
             _alertCooldownSeconds = Math.Max(0, alertCooldownSeconds);
@@ -92,9 +92,9 @@ namespace VaccinationService
                     server = CreateDecoyPipeServer(pipeName);
                     await server.WaitForConnectionAsync(token).ConfigureAwait(false);
 
-                    string callerInfo = IdentifyPipeClient(server);
+                    ActorAttribution caller = IdentifyPipeClient(server);
                     Helper.WriteToLog(
-                        $"ALERT: Tripwire decoy pipe '\\\\.\\pipe\\{pipeName}' was probed by {callerInfo}!",
+                        $"ALERT: Tripwire decoy pipe '\\\\.\\pipe\\{pipeName}' was probed by {caller.Summary}!",
                         "ALERT");
 
                     DateTime now = DateTime.UtcNow;
@@ -102,7 +102,7 @@ namespace VaccinationService
                     if ((now - prev).TotalSeconds >= _alertCooldownSeconds)
                     {
                         _lastPipeAlertUtc[pipeName] = now;
-                        _onPipeProbed?.Invoke(pipeName, callerInfo);
+                        _onPipeProbed?.Invoke(pipeName, caller);
                     }
 
                     // Briefly acknowledge then close cleanly
@@ -127,27 +127,37 @@ namespace VaccinationService
             }
         }
 
-        private static string IdentifyPipeClient(NamedPipeServerStream server)
+        private static ActorAttribution IdentifyPipeClient(NamedPipeServerStream server)
         {
             try
             {
                 IntPtr handle = server.SafePipeHandle.DangerousGetHandle();
                 if (GetNamedPipeClientProcessId(handle, out uint clientPid) && clientPid > 0)
                 {
-                    string procName = "unknown";
-                    try
+                    string imgPath = ProcessForensicsService.TryGetProcessImagePath((int)clientPid);
+                    string procName = !string.IsNullOrEmpty(imgPath) ? Path.GetFileName(imgPath) : "unknown";
+                    if (procName == "unknown")
                     {
-                        using (var proc = Process.GetProcessById((int)clientPid))
+                        try
                         {
-                            procName = proc.ProcessName + ".exe";
+                            using (var proc = Process.GetProcessById((int)clientPid))
+                            {
+                                procName = proc.ProcessName + ".exe";
+                            }
                         }
+                        catch { }
                     }
-                    catch { }
-                    return $"{procName} (PID {clientPid})";
+                    return new ActorAttribution
+                    {
+                        Pid = (int)clientPid,
+                        ProcessName = procName,
+                        ImagePath = imgPath,
+                        Source = "GetNamedPipeClientProcessId"
+                    };
                 }
             }
             catch { }
-            return "unknown process";
+            return new ActorAttribution { ProcessName = "unknown process", Source = "NamedPipe" };
         }
 
         private static NamedPipeServerStream CreateDecoyPipeServer(string pipeName)

@@ -161,7 +161,22 @@ namespace VaccinationCommon
         public List<DummyPortEntry> DummyPorts { get; set; } = new List<DummyPortEntry>();
 
         [DataMember(Order = 23)]
-        public bool EnableEtwKillerMonitor { get; set; } = true;
+        public bool EnableEtwKillerMonitor { get; set; } = false;
+
+        /// <summary>
+        /// Delay (in milliseconds) before querying Sysmon / Event Logs for offending process attribution
+        /// and notifying the user, avoiding race conditions where Sysmon has not flushed the event yet.
+        /// </summary>
+        [DataMember(Order = 24)]
+        public int? AttributionDelayMs { get; set; } = 3000;
+
+        /// <summary>
+        /// Standalone decoy directories (e.g. hypervisor guest tools, sandbox staging folders,
+        /// and reverse-engineering install directories) created only if absent and cleanly removed
+        /// on shutdown if still empty. Supports environment variables like %ProgramFiles%.
+        /// </summary>
+        [DataMember(Order = 25)]
+        public List<string> DecoyDirectories { get; set; } = new List<string>();
 
         public static VaccineConfig CreateDefault()
         {
@@ -177,9 +192,76 @@ namespace VaccinationCommon
                 EnableDecoyFiles = true,
                 DecoyFiles = new List<string>
                 {
-                    // Well-known sandbox/analysis sentinel paths (e.g. Hexacorn research)
+                    // AV emulator & automated sandbox sentinel files (Hexacorn, Bulazel, QakBot, BitPaymer, Emotet)
                     @"C:\INTERNAL\__empty",
-                    @"C:\a\b\c\d.txt"
+                    @"C:\aaa_TouchMeNot_\aaa_TouchMeNot_.txt",
+                    @"C:\aaa_TouchMeNot_.txt",
+                    @"C:\a\b\c\d.txt",
+                    @"C:\a\foobar.bmp",
+                    @"C:\a\foobar.doc",
+                    @"C:\a\foobar.gif",
+                    @"C:\take_screenshot.ps1",
+                    @"C:\loaddll.exe",
+                    @"C:\email.doc",
+                    @"C:\email.htm",
+                    @"C:\123\email.doc",
+                    @"C:\123\email.docx",
+                    @"C:\Symbols\aagmmc.pdb",
+
+                    // Sandbox framework & analysis harness sentinel files (Cuckoo/CAPE, iDefense, FLARE-VM)
+                    @"C:\cuckoo\agent.py",
+                    @"C:\cuckoo\dll\cuckoomon.dll",
+                    @"C:\analysis\sample.log",
+                    @"C:\sandbox\starter.cfg",
+                    @"C:\iDEFENSE\SysAnalyzer\sysanalyzer.cfg",
+                    @"C:\insidetm\sandbox.cfg",
+                    @"C:\FLARE\flarevm.txt"
+                },
+                DecoyDirectories = new List<string>
+                {
+                    // Hypervisor & virtualization guest tools (al-khaser, pafish, Check Point Evasions)
+                    @"%ProgramFiles%\Oracle\VirtualBox Guest Additions",
+                    @"%ProgramFiles%\VMware\VMware Tools",
+                    @"%ProgramFiles%\Parallels\Parallels Tools",
+                    @"%ProgramFiles%\qemu-ga",
+                    @"%ProgramFiles%\SPICE Guest Tools",
+                    @"%ProgramFiles%\Virtio-Win",
+                    @"%ProgramFiles%\XenTools",
+
+                    // Sandbox environments & analysis staging directories
+                    @"%ProgramFiles%\Sandboxie",
+                    @"%ProgramFiles%\Sandboxie-Plus",
+                    @"C:\Sandbox",
+                    @"C:\cuckoo",
+                    @"C:\analysis",
+                    @"C:\sample",
+                    @"C:\malware",
+                    @"C:\iDEFENSE\SysAnalyzer",
+                    @"C:\insidetm",
+
+                    // Reverse engineering, debugging & network analysis tool directories
+                    @"%ProgramFiles%\Wireshark",
+                    @"%ProgramFiles%\Fiddler",
+                    @"%ProgramFiles%\Fiddler2",
+                    @"%ProgramFiles%\IDA Pro",
+                    @"%ProgramFiles%\Hex-Rays",
+                    @"%ProgramFiles%\Ghidra",
+                    @"%ProgramFiles%\x64dbg",
+                    @"%ProgramFiles%\OllyDbg",
+                    @"%ProgramFiles%\Immunity Inc\Immunity Debugger",
+                    @"%ProgramFiles%\Process Hacker 2",
+                    @"%ProgramFiles%\System Informer",
+                    @"%ProgramFiles%\Sysinternals",
+                    @"%ProgramFiles%\Rohitab.com\API Monitor",
+                    @"%ProgramFiles%\HTTPDebuggerPro",
+                    @"%ProgramFiles%\Charles",
+                    @"%ProgramFiles%\BurpSuiteCommunity",
+                    @"%ProgramFiles%\dnSpy",
+                    @"%ProgramFiles%\Detect It Easy",
+                    @"%ProgramFiles%\PE-bear",
+                    @"%ProgramFiles%\Pestudio",
+                    @"%ProgramFiles%\FakeNet-NG",
+                    @"C:\FLARE"
                 },
                 EnableDecoyRegistryKeys = true,
                 DecoyRegistryKeys = new List<DecoyRegistryEntry>
@@ -239,7 +321,8 @@ namespace VaccinationCommon
                     new DummyPortEntry { Port = 2042, Label = "Cuckoo Sandbox Agent", Enabled = true },
                     new DummyPortEntry { Port = 8888, Label = "Fiddler Proxy", Enabled = false }
                 },
-                EnableEtwKillerMonitor = true,
+                EnableEtwKillerMonitor = false,
+                AttributionDelayMs = 3000,
                 Goats = new List<GoatProfile>
                 {
                     new GoatProfile
@@ -473,6 +556,7 @@ namespace VaccinationCommon
                 var config = (VaccineConfig)serializer.ReadObject(ms);
                 if (config.Goats == null) config.Goats = new List<GoatProfile>();
                 if (config.DecoyFiles == null) config.DecoyFiles = new List<string>();
+                if (config.DecoyDirectories == null) config.DecoyDirectories = new List<string>();
                 if (config.DecoyRegistryKeys == null) config.DecoyRegistryKeys = new List<DecoyRegistryEntry>();
                 if (config.DecoyMutexes == null) config.DecoyMutexes = new List<string>();
                 if (config.DecoyPipes == null) config.DecoyPipes = new List<string>();
@@ -484,6 +568,8 @@ namespace VaccinationCommon
                 if (config.RespawnDelayMs < 250) config.RespawnDelayMs = 250;
                 if (config.HealthCheckIntervalMs < 1000) config.HealthCheckIntervalMs = 1000;
                 if (config.AlertCooldownSeconds < 0) config.AlertCooldownSeconds = 0;
+                if (!config.AttributionDelayMs.HasValue) config.AttributionDelayMs = 3000;
+                if (config.AttributionDelayMs.Value < 0) config.AttributionDelayMs = 0;
                 return config;
             }
         }

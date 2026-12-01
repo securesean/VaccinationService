@@ -1,74 +1,288 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading.Tasks;
 using VaccinationCommon;
 
 namespace VaccinationService
 {
     /// <summary>
-    /// Creates, monitors, and safely cleans up sandbox-indicator decoy files (e.g. C:\INTERNAL\__empty).
-    /// Only removes files and directories that it actually created and that remain unmodified/empty.
+    /// Creates, monitors, and safely cleans up sandbox/anti-analysis decoy files and directories
+    /// (e.g. C:\INTERNAL\__empty, C:\aaa_TouchMeNot_.txt, %ProgramFiles%\Oracle\VirtualBox Guest Additions).
+    /// Strictly refuses critical Windows system directories and only removes files and folders
+    /// that it actually created and that remain unmodified/empty.
     /// </summary>
-    internal sealed class DecoyFileManager : IDisposable
+    public sealed class DecoyFileManager : IDisposable
     {
         private readonly List<string> _createdFiles = new List<string>();
+        private readonly HashSet<string> _createdFileSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Stack<string> _createdDirectories = new Stack<string>();
-        private readonly List<FileSystemWatcher> _watchers = new List<FileSystemWatcher>();
-        private readonly Action<string, string> _onTampered;
-        private volatile bool _isCleaningUp;
+        private readonly HashSet<string> _createdDirectorySet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        public DecoyFileManager(Action<string, string> onTampered)
+        private readonly HashSet<string> _watchedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _watchedDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, FileSystemWatcher> _watchersByParent =
+            new Dictionary<string, FileSystemWatcher>(StringComparer.OrdinalIgnoreCase);
+
+        private readonly Action<string, string, ActorAttribution> _onTampered;
+        private readonly int _attributionDelayMs;
+        private volatile bool _isCleaningUp;
+        private volatile bool _isRestoring;
+
+        public DecoyFileManager(Action<string, string, ActorAttribution> onTampered, int attributionDelayMs = 3000)
         {
             _onTampered = onTampered;
+            _attributionDelayMs = Math.Max(0, attributionDelayMs);
         }
 
-        public void Deploy(IEnumerable<string> decoyFilePaths)
+        public int DeployedFileCount => _createdFiles.Count;
+        public int DeployedDirectoryCount => _createdDirectories.Count;
+
+        /// <summary>
+        /// Refuses bare volume roots (e.g. C:\) and sensitive OS kernel/system directories
+        /// (System32, SysWOW64, WinSxS, Boot) so decoy creation can never disrupt Windows
+        /// or legitimate drivers.
+        /// </summary>
+        public static bool IsForbiddenPath(string path)
         {
-            if (decoyFilePaths == null) return;
+            if (string.IsNullOrWhiteSpace(path)) return true;
 
-            foreach (string rawPath in decoyFilePaths)
+            string expanded = Environment.ExpandEnvironmentVariables(path.Trim());
+            string fullPath;
+            try
             {
-                if (string.IsNullOrWhiteSpace(rawPath)) continue;
+                fullPath = Path.GetFullPath(expanded);
+            }
+            catch
+            {
+                return true;
+            }
 
+            string root = Path.GetPathRoot(fullPath);
+            if (string.IsNullOrEmpty(root) ||
+                string.Equals(fullPath.TrimEnd('\\', '/'), root.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            string normalized = fullPath.TrimEnd('\\', '/');
+            string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            if (string.IsNullOrWhiteSpace(winDir))
+            {
+                winDir = Environment.GetEnvironmentVariable("WINDIR") ?? @"C:\Windows";
+            }
+            winDir = Path.GetFullPath(winDir).TrimEnd('\\', '/');
+
+            string[] forbiddenRoots =
+            {
+                Path.Combine(winDir, "System32"),
+                Path.Combine(winDir, "SysWOW64"),
+                Path.Combine(winDir, "WinSxS"),
+                Path.Combine(winDir, "Boot")
+            };
+
+            foreach (string forbidden in forbiddenRoots)
+            {
+                if (string.Equals(normalized, forbidden, StringComparison.OrdinalIgnoreCase) ||
+                    normalized.StartsWith(forbidden + "\\", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public Tuple<bool, string> RestoreFile(string targetPath)
+        {
+            if (string.IsNullOrWhiteSpace(targetPath))
+                return Tuple.Create(false, "Decoy path was not specified.");
+
+            try
+            {
+                string expanded = Environment.ExpandEnvironmentVariables(targetPath.Trim());
+                bool isDirHint = expanded.EndsWith("\\") || expanded.EndsWith("/");
+                string fullPath = NormalizePath(expanded);
+
+                if (IsForbiddenPath(fullPath))
+                {
+                    return Tuple.Create(false, $"Refused to restore forbidden path '{fullPath}'.");
+                }
+
+                SecurityHelpers.EnsureNoReparsePointsInPath(fullPath);
+
+                bool isDirectoryTarget = isDirHint || _watchedDirectories.Contains(fullPath);
+
+                _isRestoring = true;
                 try
                 {
-                    string fullPath = Path.GetFullPath(rawPath);
-                    SecurityHelpers.EnsureNoReparsePointsInPath(fullPath);
-
-                    string dir = Path.GetDirectoryName(fullPath);
-                    if (!string.IsNullOrEmpty(dir))
+                    if (isDirectoryTarget)
                     {
-                        CreateDirectoryChainTrackingNew(dir);
+                        if (!Directory.Exists(fullPath))
+                        {
+                            CreateDirectoryChainTrackingNew(fullPath);
+                        }
+                        _watchedDirectories.Add(fullPath);
                     }
-
-                    if (!File.Exists(fullPath))
+                    else
                     {
+                        string dir = Path.GetDirectoryName(fullPath);
+                        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                        {
+                            CreateDirectoryChainTrackingNew(dir);
+                        }
+
                         using (File.Create(fullPath)) { }
-                        _createdFiles.Add(fullPath);
-                        Helper.WriteToLog($"Deployed decoy file: {fullPath}");
+                        if (_createdFileSet.Add(fullPath))
+                        {
+                            _createdFiles.Add(fullPath);
+                        }
+                        _watchedFiles.Add(fullPath);
                     }
-
-                    AttachWatcher(fullPath);
                 }
-                catch (Exception ex)
+                finally
                 {
-                    Helper.WriteToLog($"Failed to deploy decoy file '{rawPath}': {ex.Message}", "WARN");
+                    _isRestoring = false;
                 }
+
+                string kind = isDirectoryTarget ? "directory" : "sentinel file";
+                Helper.WriteToLog($"Restored decoy {kind}: {fullPath}");
+                return Tuple.Create(true, $"Restored decoy {kind} '{fullPath}'.");
+            }
+            catch (Exception ex)
+            {
+                return Tuple.Create(false, $"Failed to restore decoy '{targetPath}': {ex.Message}");
+            }
+        }
+
+        public void Deploy(IEnumerable<string> decoyFilePaths, IEnumerable<string> decoyDirectoryPaths = null)
+        {
+            if (decoyDirectoryPaths != null)
+            {
+                foreach (string rawDir in decoyDirectoryPaths)
+                {
+                    if (string.IsNullOrWhiteSpace(rawDir)) continue;
+                    DeploySingleDirectory(rawDir);
+                }
+            }
+
+            if (decoyFilePaths != null)
+            {
+                foreach (string rawPath in decoyFilePaths)
+                {
+                    if (string.IsNullOrWhiteSpace(rawPath)) continue;
+
+                    string trimmed = rawPath.Trim();
+                    if (trimmed.EndsWith("\\") || trimmed.EndsWith("/"))
+                    {
+                        DeploySingleDirectory(trimmed);
+                    }
+                    else
+                    {
+                        DeploySingleFile(trimmed);
+                    }
+                }
+            }
+        }
+
+        private void DeploySingleDirectory(string rawDirPath)
+        {
+            try
+            {
+                string expanded = Environment.ExpandEnvironmentVariables(rawDirPath.Trim());
+                string fullDir = NormalizePath(expanded);
+
+                if (IsForbiddenPath(fullDir))
+                {
+                    Helper.WriteToLog($"Skipping forbidden/unsafe decoy directory path '{rawDirPath}'.", "WARN");
+                    return;
+                }
+
+                SecurityHelpers.EnsureNoReparsePointsInPath(fullDir);
+
+                if (!Directory.Exists(fullDir))
+                {
+                    CreateDirectoryChainTrackingNew(fullDir);
+                    Helper.WriteToLog($"Deployed decoy directory: {fullDir}");
+                }
+
+                if (_createdDirectorySet.Contains(fullDir))
+                {
+                    _watchedDirectories.Add(fullDir);
+                    EnsureParentWatcher(fullDir);
+                }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                Helper.WriteToLog(
+                    $"Insufficient privileges to create decoy directory '{rawDirPath}' (requires Administrator/SYSTEM).",
+                    "WARN");
+            }
+            catch (Exception ex)
+            {
+                Helper.WriteToLog($"Failed to deploy decoy directory '{rawDirPath}': {ex.Message}", "WARN");
+            }
+        }
+
+        private void DeploySingleFile(string rawFilePath)
+        {
+            try
+            {
+                string expanded = Environment.ExpandEnvironmentVariables(rawFilePath.Trim());
+                string fullPath = NormalizePath(expanded);
+
+                if (IsForbiddenPath(fullPath))
+                {
+                    Helper.WriteToLog($"Skipping forbidden/unsafe decoy file path '{rawFilePath}'.", "WARN");
+                    return;
+                }
+
+                SecurityHelpers.EnsureNoReparsePointsInPath(fullPath);
+
+                string dir = Path.GetDirectoryName(fullPath);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    CreateDirectoryChainTrackingNew(dir);
+                }
+
+                if (!File.Exists(fullPath))
+                {
+                    using (File.Create(fullPath)) { }
+                    if (_createdFileSet.Add(fullPath))
+                    {
+                        _createdFiles.Add(fullPath);
+                    }
+                    Helper.WriteToLog($"Deployed decoy file: {fullPath}");
+                }
+
+                _watchedFiles.Add(fullPath);
+                EnsureParentWatcher(fullPath);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                Helper.WriteToLog(
+                    $"Insufficient privileges to create decoy file '{rawFilePath}' (requires Administrator/SYSTEM).",
+                    "WARN");
+            }
+            catch (Exception ex)
+            {
+                Helper.WriteToLog($"Failed to deploy decoy file '{rawFilePath}': {ex.Message}", "WARN");
             }
         }
 
         private void CreateDirectoryChainTrackingNew(string directoryPath)
         {
             var missing = new Stack<string>();
-            string current = Path.GetFullPath(directoryPath);
+            string current = NormalizePath(directoryPath);
 
             while (!string.IsNullOrEmpty(current) && !Directory.Exists(current))
             {
                 missing.Push(current);
                 string parent = Path.GetDirectoryName(current);
-                if (string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+                if (string.IsNullOrEmpty(parent) ||
+                    string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
                     break;
-                current = parent;
+                current = NormalizePath(parent);
             }
 
             while (missing.Count > 0)
@@ -76,41 +290,85 @@ namespace VaccinationService
                 string next = missing.Pop();
                 SecurityHelpers.EnsureNoReparsePointsInPath(next);
                 Directory.CreateDirectory(next);
-                _createdDirectories.Push(next);
+                if (_createdDirectorySet.Add(next))
+                {
+                    _createdDirectories.Push(next);
+                }
             }
         }
 
-        private void AttachWatcher(string fullFilePath)
+        private void EnsureParentWatcher(string fullTargetPath)
         {
             try
             {
-                string dir = Path.GetDirectoryName(fullFilePath);
-                string fileName = Path.GetFileName(fullFilePath);
-                if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(fileName)) return;
+                string parentDir = Path.GetDirectoryName(fullTargetPath);
+                if (string.IsNullOrEmpty(parentDir) || !Directory.Exists(parentDir)) return;
 
-                var watcher = new FileSystemWatcher(dir, fileName)
+                string normalizedParent = NormalizePath(parentDir);
+                if (_watchersByParent.ContainsKey(normalizedParent)) return;
+
+                var watcher = new FileSystemWatcher(parentDir)
                 {
-                    NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName,
+                    NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName | NotifyFilters.DirectoryName,
+                    IncludeSubdirectories = false,
                     EnableRaisingEvents = true
                 };
 
-                watcher.Deleted += (s, e) => NotifyTamper(fullFilePath, "Deleted");
-                watcher.Changed += (s, e) => NotifyTamper(fullFilePath, "Modified");
-                watcher.Renamed += (s, e) => NotifyTamper(fullFilePath, $"Renamed to {e.Name}");
+                watcher.Deleted += (s, e) => OnFsEvent(e.FullPath, "Deleted", isChangedEvent: false);
+                watcher.Changed += (s, e) => OnFsEvent(e.FullPath, "Modified", isChangedEvent: true);
+                watcher.Renamed += (s, e) => OnFsEvent(e.OldFullPath, $"Renamed to {e.Name}", isChangedEvent: false);
 
-                _watchers.Add(watcher);
+                _watchersByParent[normalizedParent] = watcher;
             }
             catch (Exception ex)
             {
-                Helper.WriteToLog($"Could not attach FileSystemWatcher to '{fullFilePath}': {ex.Message}", "WARN");
+                Helper.WriteToLog($"Could not attach FileSystemWatcher for '{fullTargetPath}': {ex.Message}", "WARN");
             }
         }
 
-        private void NotifyTamper(string filePath, string action)
+        private void OnFsEvent(string rawPath, string action, bool isChangedEvent)
         {
-            if (_isCleaningUp) return;
-            Helper.WriteToLog($"Decoy file tampered ({action}): {filePath}", "ALERT");
-            _onTampered?.Invoke(filePath, action);
+            if (_isCleaningUp || _isRestoring || string.IsNullOrEmpty(rawPath)) return;
+
+            string normalized = NormalizePath(rawPath);
+            if (_watchedFiles.Contains(normalized))
+            {
+                NotifyTamper(normalized, action);
+                return;
+            }
+
+            // For watched decoy directories, only alert on Deleted/Renamed (not directory timestamp Changed events)
+            if (!isChangedEvent && _watchedDirectories.Contains(normalized))
+            {
+                NotifyTamper(normalized, action);
+            }
+        }
+
+        private void NotifyTamper(string targetPath, string action)
+        {
+            if (_isCleaningUp || _isRestoring) return;
+
+            Task.Run(async () =>
+            {
+                try
+                {
+                    if (_attributionDelayMs > 0)
+                    {
+                        await Task.Delay(_attributionDelayMs).ConfigureAwait(false);
+                    }
+
+                    if (_isCleaningUp || _isRestoring) return;
+
+                    ActorAttribution culprit = KillerInvestigator.InvestigateFileTamperDetailed(targetPath);
+                    string note = culprit == null ? "" : $" Suspected actor: {culprit.Summary}.";
+                    Helper.WriteToLog($"Decoy path tampered ({action}): {targetPath}{note}", "ALERT");
+                    _onTampered?.Invoke(targetPath, action, culprit);
+                }
+                catch (Exception ex)
+                {
+                    Helper.WriteToLog($"Error handling decoy tamper for '{targetPath}': {ex.Message}", "WARN");
+                }
+            });
         }
 
         public void CleanUp()
@@ -142,6 +400,7 @@ namespace VaccinationService
                 }
             }
             _createdFiles.Clear();
+            _createdFileSet.Clear();
 
             while (_createdDirectories.Count > 0)
             {
@@ -153,6 +412,7 @@ namespace VaccinationService
                         Directory.GetFileSystemEntries(dir).Length == 0)
                     {
                         Directory.Delete(dir, recursive: false);
+                        Helper.WriteToLog($"Removed decoy directory: {dir}");
                     }
                 }
                 catch
@@ -160,11 +420,14 @@ namespace VaccinationService
                     // Directory may not be empty or already removed
                 }
             }
+            _createdDirectorySet.Clear();
+            _watchedFiles.Clear();
+            _watchedDirectories.Clear();
         }
 
         private void DisposeWatchers()
         {
-            foreach (var w in _watchers)
+            foreach (var w in _watchersByParent.Values)
             {
                 try
                 {
@@ -173,7 +436,19 @@ namespace VaccinationService
                 }
                 catch { }
             }
-            _watchers.Clear();
+            _watchersByParent.Clear();
+        }
+
+        private static string NormalizePath(string path)
+        {
+            string full = Path.GetFullPath(path);
+            string root = Path.GetPathRoot(full);
+            if (!string.IsNullOrEmpty(root) &&
+                string.Equals(full.TrimEnd('\\', '/'), root.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+            {
+                return root;
+            }
+            return full.TrimEnd('\\', '/');
         }
 
         public void Dispose()

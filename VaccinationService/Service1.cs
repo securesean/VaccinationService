@@ -45,6 +45,7 @@ namespace VaccinationService
         private HoneyFileManager _honeyFileManager;
         private DummyPortListenerManager _dummyPortManager;
         private EtwProcessMonitor _etwMonitor;
+        private readonly NetworkIsolationManager _networkIsolation = new NetworkIsolationManager();
 
         private System.Timers.Timer _healthTimer;
         private System.Timers.Timer _pauseResumeTimer;
@@ -179,11 +180,15 @@ namespace VaccinationService
                     _mutexPipeManager.DeployPipes(_config.DecoyPipes);
             }
 
-            // Deploy and watch decoy sentinel files
-            if (_config.EnableDecoyFiles && _config.DecoyFiles != null && _config.DecoyFiles.Count > 0)
+            int attributionDelayMs = _config.AttributionDelayMs ?? 3000;
+
+            // Deploy and watch decoy sentinel files & directories
+            if (_config.EnableDecoyFiles &&
+                ((_config.DecoyFiles != null && _config.DecoyFiles.Count > 0) ||
+                 (_config.DecoyDirectories != null && _config.DecoyDirectories.Count > 0)))
             {
-                _decoyFileManager = new DecoyFileManager(OnDecoyFileTampered);
-                _decoyFileManager.Deploy(_config.DecoyFiles);
+                _decoyFileManager = new DecoyFileManager(OnDecoyFileTampered, attributionDelayMs);
+                _decoyFileManager.Deploy(_config.DecoyFiles, _config.DecoyDirectories);
             }
 
             // Deploy and monitor ransomware honey-files
@@ -191,7 +196,7 @@ namespace VaccinationService
                 _config.HoneyFileDirectories != null && _config.HoneyFileDirectories.Count > 0 &&
                 _config.HoneyFileNames != null && _config.HoneyFileNames.Count > 0)
             {
-                _honeyFileManager = new HoneyFileManager(OnHoneyFileTampered, _config.AlertCooldownSeconds);
+                _honeyFileManager = new HoneyFileManager(OnHoneyFileTampered, _config.AlertCooldownSeconds, attributionDelayMs);
                 _honeyFileManager.Deploy(_config.HoneyFileDirectories, _config.HoneyFileNames, _config.EnableHoneyFileSacl);
             }
 
@@ -224,6 +229,7 @@ namespace VaccinationService
             hello.ActiveGoatCount = ActiveGoatCount;
             hello.IsPaused = _isPaused;
             hello.ResumeAtUtc = _resumeAtUtc?.ToString("o");
+            hello.IsNetworkIsolated = _networkIsolation.IsIsolated;
             return hello;
         }
 
@@ -246,6 +252,88 @@ namespace VaccinationService
                 hb.IsPaused = _isPaused;
                 hb.ResumeAtUtc = _resumeAtUtc?.ToString("o");
                 _pipeServer?.Broadcast(hb);
+            }
+            else if (string.Equals(cmd.Command, IpcCommandTypes.SuspendAndDump, StringComparison.OrdinalIgnoreCase))
+            {
+                Task.Run(() =>
+                {
+                    var result = ProcessForensicsService.SuspendAndDumpProcess(cmd.TargetPid, VaccinePaths.DefaultDumpsPath);
+                    Helper.WriteToLog($"IPC SuspendAndDump PID {cmd.TargetPid}: {result.Item3}", result.Item1 ? "INFO" : "WARN");
+
+                    var evt = NotificationEvent.Create(NotificationEventTypes.ActionResult, result.Item3);
+                    evt.RequestId = cmd.RequestId;
+                    evt.ActorPid = cmd.TargetPid;
+                    evt.ActionSucceeded = result.Item1;
+                    evt.DumpFilePath = result.Item2;
+                    _pipeServer?.Broadcast(evt);
+                });
+            }
+            else if (string.Equals(cmd.Command, IpcCommandTypes.TerminateProcess, StringComparison.OrdinalIgnoreCase))
+            {
+                Task.Run(() =>
+                {
+                    var result = ProcessForensicsService.TerminateProcessByPid(cmd.TargetPid);
+                    Helper.WriteToLog($"IPC TerminateProcess PID {cmd.TargetPid}: {result.Item2}", result.Item1 ? "INFO" : "WARN");
+
+                    var evt = NotificationEvent.Create(NotificationEventTypes.ActionResult, result.Item2);
+                    evt.RequestId = cmd.RequestId;
+                    evt.ActorPid = cmd.TargetPid;
+                    evt.ActionSucceeded = result.Item1;
+                    _pipeServer?.Broadcast(evt);
+                });
+            }
+            else if (string.Equals(cmd.Command, IpcCommandTypes.InspectProcess, StringComparison.OrdinalIgnoreCase))
+            {
+                Task.Run(() =>
+                {
+                    var forensicInfo = ProcessForensicsService.InspectProcess(cmd.TargetPid, cmd.TargetImagePath);
+                    Helper.WriteToLog($"IPC InspectProcess PID {cmd.TargetPid} ({forensicInfo.ProcessName}): {forensicInfo.RiskIndicators.Count} risk note(s).");
+
+                    var evt = NotificationEvent.Create(NotificationEventTypes.ProcessInfoResult, $"Forensic report for PID {cmd.TargetPid}");
+                    evt.RequestId = cmd.RequestId;
+                    evt.ActorPid = cmd.TargetPid;
+                    evt.ActionSucceeded = true;
+                    evt.ProcessInfo = forensicInfo;
+                    _pipeServer?.Broadcast(evt);
+                });
+            }
+            else if (string.Equals(cmd.Command, IpcCommandTypes.IsolateNetwork, StringComparison.OrdinalIgnoreCase))
+            {
+                Task.Run(() =>
+                {
+                    var result = _networkIsolation.Isolate();
+                    var evt = NotificationEvent.Create(NotificationEventTypes.NetworkIsolationChanged, result.Item2);
+                    evt.RequestId = cmd.RequestId;
+                    evt.ActionSucceeded = result.Item1;
+                    evt.IsNetworkIsolated = _networkIsolation.IsIsolated;
+                    _pipeServer?.Broadcast(evt);
+                });
+            }
+            else if (string.Equals(cmd.Command, IpcCommandTypes.RestoreNetwork, StringComparison.OrdinalIgnoreCase))
+            {
+                Task.Run(() =>
+                {
+                    var result = _networkIsolation.Restore();
+                    var evt = NotificationEvent.Create(NotificationEventTypes.NetworkIsolationChanged, result.Item2);
+                    evt.RequestId = cmd.RequestId;
+                    evt.ActionSucceeded = result.Item1;
+                    evt.IsNetworkIsolated = _networkIsolation.IsIsolated;
+                    _pipeServer?.Broadcast(evt);
+                });
+            }
+            else if (string.Equals(cmd.Command, IpcCommandTypes.RestoreDecoyFile, StringComparison.OrdinalIgnoreCase))
+            {
+                Task.Run(() =>
+                {
+                    var result = _decoyFileManager != null
+                        ? _decoyFileManager.RestoreFile(cmd.TargetImagePath)
+                        : Tuple.Create(false, "Decoy file manager is not active.");
+                    var evt = NotificationEvent.Create(NotificationEventTypes.ActionResult, result.Item2);
+                    evt.RequestId = cmd.RequestId;
+                    evt.ActionSucceeded = result.Item1;
+                    evt.FilePath = cmd.TargetImagePath;
+                    _pipeServer?.Broadcast(evt);
+                });
             }
         }
 
@@ -516,34 +604,50 @@ namespace VaccinationService
             int? exitCode = null;
             try { exitCode = exitedProcess.ExitCode; } catch { }
 
-            string suspectedKiller = KillerInvestigator.Investigate(pid, exeName, _etwMonitor);
-            string killerNote = string.IsNullOrEmpty(suspectedKiller) ? "" : $" Suspected killer: {suspectedKiller}.";
+            int attributionDelayMs = _config.AttributionDelayMs ?? 3000;
 
-            Helper.WriteToLog(
-                $"ALERT: Decoy process '{exeName}' (PID {pid}) was terminated unexpectedly! ExitCode={exitCode}.{killerNote}",
-                "ALERT");
-
-            if (shouldAlert)
+            Task.Run(async () =>
             {
-                var evt = NotificationEvent.Create(
-                    NotificationEventTypes.GoatKilled,
-                    $"Decoy process '{exeName}' (PID {pid}) was killed unexpectedly.{killerNote}");
-                evt.ProcessName = exeName;
-                evt.WindowTitle = windowTitle;
-                evt.ProcessId = pid;
-                evt.ExitCode = exitCode;
-                evt.SuspectedKiller = suspectedKiller;
-                evt.Respawned = _config.AutoRespawnKilledGoats;
-                evt.ActiveGoatCount = ActiveGoatCount;
-
-                _pipeServer?.Broadcast(evt);
-            }
-
-            if (_config.AutoRespawnKilledGoats && !_isShuttingDown && !_isPaused)
-            {
-                Task.Run(async () =>
+                try
                 {
-                    try
+                    // Wait before gathering Sysmon/ETW attribution data and notifying the user
+                    // so Sysmon has time to flush the ProcessAccess event to the Operational log.
+                    if (attributionDelayMs > 0)
+                    {
+                        await Task.Delay(attributionDelayMs).ConfigureAwait(false);
+                    }
+
+                    if (_isShuttingDown || _isPaused) return;
+
+                    ActorAttribution actor = KillerInvestigator.InvestigateDetailed(pid, exeName, _etwMonitor);
+                    string suspectedKiller = actor?.Summary;
+                    string killerNote = string.IsNullOrEmpty(suspectedKiller) ? "" : $" Suspected killer: {suspectedKiller}.";
+
+                    Helper.WriteToLog(
+                        $"ALERT: Decoy process '{exeName}' (PID {pid}) was terminated unexpectedly! ExitCode={exitCode}.{killerNote}",
+                        "ALERT");
+
+                    if (shouldAlert)
+                    {
+                        var evt = NotificationEvent.Create(
+                            NotificationEventTypes.GoatKilled,
+                            $"Decoy process '{exeName}' (PID {pid}) was killed unexpectedly.{killerNote}");
+                        evt.ProcessName = exeName;
+                        evt.TargetName = exeName;
+                        evt.WindowTitle = windowTitle;
+                        evt.ProcessId = pid;
+                        evt.ExitCode = exitCode;
+                        evt.SuspectedKiller = suspectedKiller;
+                        evt.ActorPid = actor?.Pid;
+                        evt.ActorName = actor?.ProcessName;
+                        evt.ActorPath = actor?.ImagePath;
+                        evt.Respawned = _config.AutoRespawnKilledGoats;
+                        evt.ActiveGoatCount = ActiveGoatCount;
+
+                        _pipeServer?.Broadcast(evt);
+                    }
+
+                    if (_config.AutoRespawnKilledGoats && !_isShuttingDown && !_isPaused)
                     {
                         await Task.Delay(respawnDelayMs).ConfigureAwait(false);
                         if (_isShuttingDown || _isPaused) return;
@@ -576,62 +680,82 @@ namespace VaccinationService
                         respawnEvt.ActiveGoatCount = ActiveGoatCount;
                         _pipeServer?.Broadcast(respawnEvt);
                     }
-                    catch (Exception ex)
-                    {
-                        Helper.WriteToLog($"Failed to respawn decoy '{exeName}': {ex.Message}", "ERROR");
-                    }
-                });
-            }
+                }
+                catch (Exception ex)
+                {
+                    Helper.WriteToLog($"Error handling exit/respawn for decoy '{exeName}' (PID {pid}): {ex.Message}", "ERROR");
+                }
+            });
         }
 
-        private void OnDecoyFileTampered(string filePath, string action)
+        private void OnDecoyFileTampered(string filePath, string action, ActorAttribution culprit)
         {
             if (_isShuttingDown) return;
 
+            string culpritNote = culprit == null ? "" : $" Suspected actor: {culprit.Summary}.";
             var evt = NotificationEvent.Create(
                 NotificationEventTypes.DecoyFileTampered,
-                $"Decoy file '{filePath}' was {action}.");
+                $"Decoy file '{filePath}' was {action}.{culpritNote}");
             evt.FilePath = filePath;
+            evt.TargetName = filePath;
+            evt.SuspectedKiller = culprit?.Summary;
+            evt.ActorPid = culprit?.Pid;
+            evt.ActorName = culprit?.ProcessName;
+            evt.ActorPath = culprit?.ImagePath;
             evt.ActiveGoatCount = ActiveGoatCount;
             _pipeServer?.Broadcast(evt);
         }
 
-        private void OnHoneyFileTampered(string filePath, string action, string suspectedCulprit)
+        private void OnHoneyFileTampered(string filePath, string action, ActorAttribution culprit)
         {
             if (_isShuttingDown) return;
 
-            string culpritNote = string.IsNullOrEmpty(suspectedCulprit) ? "" : $" Culprit: {suspectedCulprit}.";
+            string culpritNote = culprit == null ? "" : $" Culprit: {culprit.Summary}.";
             var evt = NotificationEvent.Create(
                 NotificationEventTypes.HoneyFileTampered,
                 $"Ransomware honey-file '{Path.GetFileName(filePath)}' was {action}!{culpritNote}");
             evt.FilePath = filePath;
-            evt.SuspectedKiller = suspectedCulprit;
+            evt.TargetName = Path.GetFileName(filePath);
+            evt.SuspectedKiller = culprit?.Summary;
+            evt.ActorPid = culprit?.Pid;
+            evt.ActorName = culprit?.ProcessName;
+            evt.ActorPath = culprit?.ImagePath;
             evt.ActiveGoatCount = ActiveGoatCount;
             _pipeServer?.Broadcast(evt);
         }
 
-        private void OnDecoyPipeProbed(string pipeName, string callerInfo)
+        private void OnDecoyPipeProbed(string pipeName, ActorAttribution caller)
         {
             if (_isShuttingDown) return;
 
+            string callerSummary = caller?.Summary ?? "local process";
             var evt = NotificationEvent.Create(
                 NotificationEventTypes.DecoyPipeProbed,
-                $"Tripwire decoy pipe '\\\\.\\pipe\\{pipeName}' was probed by {callerInfo}.");
+                $"Tripwire decoy pipe '\\\\.\\pipe\\{pipeName}' was probed by {callerSummary}.");
             evt.PipeName = pipeName;
-            evt.SuspectedKiller = callerInfo;
+            evt.TargetName = @"\\.\pipe\" + pipeName;
+            evt.SuspectedKiller = callerSummary;
+            evt.ActorPid = caller?.Pid;
+            evt.ActorName = caller?.ProcessName;
+            evt.ActorPath = caller?.ImagePath;
             evt.ActiveGoatCount = ActiveGoatCount;
             _pipeServer?.Broadcast(evt);
         }
 
-        private void OnDecoyPortProbed(int port, string label, string callerInfo)
+        private void OnDecoyPortProbed(int port, string label, ActorAttribution caller)
         {
             if (_isShuttingDown) return;
 
+            string callerSummary = caller?.Summary ?? "local process";
             var evt = NotificationEvent.Create(
                 NotificationEventTypes.DecoyPortProbed,
-                $"Loopback decoy port 127.0.0.1:{port} ({label}) was probed by {callerInfo}.");
+                $"Loopback decoy port 127.0.0.1:{port} ({label}) was probed by {callerSummary}.");
             evt.Port = port;
-            evt.SuspectedKiller = callerInfo;
+            evt.TargetName = $"Port {port} ({label})";
+            evt.SuspectedKiller = callerSummary;
+            evt.ActorPid = caller?.Pid;
+            evt.ActorName = caller?.ProcessName;
+            evt.ActorPath = caller?.ImagePath;
             evt.ActiveGoatCount = ActiveGoatCount;
             _pipeServer?.Broadcast(evt);
         }
@@ -677,6 +801,7 @@ namespace VaccinationService
                 hb.ActiveGoatCount = ActiveGoatCount;
                 hb.IsPaused = _isPaused;
                 hb.ResumeAtUtc = _resumeAtUtc?.ToString("o");
+                hb.IsNetworkIsolated = _networkIsolation.IsIsolated;
                 _pipeServer?.Broadcast(hb);
             }
             catch (Exception ex)

@@ -1,17 +1,24 @@
 <#
 .SYNOPSIS
-    Installs VaccinationService as a Windows Service and registers VaccinationNotifier for the current user.
+    Installs VaccinationService as a Windows Service, ensures Sysmon is installed for
+    accurate killer/tamper PID attribution, and registers VaccinationNotifier for the current user.
 .DESCRIPTION
     Run from an elevated (Administrator) PowerShell prompt after building the solution.
+    If Sysinternals Sysmon is not already installed, downloads Sysmon64 from Sysinternals
+    and installs it with the lightweight scripts\sysmon-vaccination-config.xml policy.
 #>
 [CmdletBinding()]
 param(
     [ValidateSet("Release", "Debug")]
     [string]$Configuration = "Release",
 
-    [string]$InstallDir = "C:\Program Files\VaccinationService",
+    [string]$InstallDir = (Join-Path $env:ProgramFiles "VaccinationService"),
 
-    [switch]$SkipNotifierAutostart
+    [switch]$SkipNotifierAutostart,
+
+    [switch]$SkipSysmonInstall,
+
+    [switch]$UpdateSysmonConfig
 )
 
 $ErrorActionPreference = "Stop"
@@ -26,6 +33,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $serviceBin = Join-Path $repoRoot "VaccinationService\bin\$Configuration"
 $notifierBin = Join-Path $repoRoot "VaccinationNotifier\bin\$Configuration"
 $chupacabraBin = Join-Path $repoRoot "Chupacabra\bin\$Configuration"
+$sysmonConfigSrc = Join-Path $PSScriptRoot "sysmon-vaccination-config.xml"
 
 if (-not (Test-Path (Join-Path $serviceBin "VaccinationService.exe"))) {
     throw "Build outputs not found in '$serviceBin'. Build VaccinationService.sln ($Configuration) first."
@@ -54,12 +62,68 @@ $filesToCopy = @(
     (Join-Path $notifierBin "VaccinationNotifier.exe"),
     (Join-Path $notifierBin "VaccinationNotifier.exe.config"),
     (Join-Path $chupacabraBin "Chupacabra.exe"),
-    (Join-Path $chupacabraBin "Chupacabra.exe.config")
+    (Join-Path $chupacabraBin "Chupacabra.exe.config"),
+    $sysmonConfigSrc
 )
 
 foreach ($file in $filesToCopy) {
     if (Test-Path $file) {
         Copy-Item -Path $file -Destination $InstallDir -Force
+    }
+}
+
+# Ensure Sysmon is installed for accurate ProcessAccess / FileCreate / FileDelete PID attribution
+$sysmonConfigDst = Join-Path $InstallDir "sysmon-vaccination-config.xml"
+if (-not $SkipSysmonInstall) {
+    $sysmonSvc = Get-Service -Name "Sysmon64", "Sysmon" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $sysmonSvc) {
+        Write-Host "Sysmon is not installed. Downloading Sysinternals Sysmon64 for killer/tamper PID attribution..."
+        $tempDir = Join-Path $env:TEMP ("VaccinationSysmon_" + [Guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+        try {
+            $zipPath = Join-Path $tempDir "Sysmon.zip"
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            Invoke-WebRequest -Uri "https://download.sysinternals.com/files/Sysmon.zip" -OutFile $zipPath -UseBasicParsing
+            Expand-Archive -Path $zipPath -DestinationPath $tempDir -Force
+
+            $sysmonExe = Join-Path $tempDir "Sysmon64.exe"
+            if (-not (Test-Path $sysmonExe)) {
+                $sysmonExe = Join-Path $tempDir "Sysmon.exe"
+            }
+
+            if (Test-Path $sysmonExe) {
+                $installedSysmonExe = Join-Path $InstallDir (Split-Path -Leaf $sysmonExe)
+                Copy-Item -Path $sysmonExe -Destination $installedSysmonExe -Force
+                Write-Host "Installing Sysmon with lightweight VaccinationService config..."
+                & $installedSysmonExe -accepteula -i $sysmonConfigDst
+                if ($LASTEXITCODE -eq 0) {
+                    Write-Host "Sysmon installed and running."
+                } else {
+                    Write-Warning "Sysmon installer exited with code $LASTEXITCODE. Service will still run."
+                }
+            }
+        }
+        catch {
+            Write-Warning "Could not automatically download/install Sysmon ($($_.Exception.Message)). You can install it later with: Sysmon64.exe -accepteula -i `"$sysmonConfigDst`""
+        }
+        finally {
+            Remove-Item -Path $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    elseif ($UpdateSysmonConfig) {
+        $sysmonCmd = Get-Command Sysmon64.exe, Sysmon.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $sysmonCmd -and (Test-Path (Join-Path $InstallDir "Sysmon64.exe"))) {
+            $sysmonCmd = Join-Path $InstallDir "Sysmon64.exe"
+        }
+        if ($sysmonCmd) {
+            Write-Host "Updating existing Sysmon configuration with '$sysmonConfigDst'..."
+            & $sysmonCmd -c $sysmonConfigDst
+        }
+    }
+    else {
+        Write-Host "Existing Sysmon service '$($sysmonSvc.Name)' detected (leaving your existing Sysmon config intact)."
+        Write-Host "  Tip: Ensure your Sysmon config logs ProcessAccess (Event ID 10) for '\VaccinationService\Binaries\'"
+        Write-Host "       or re-run with -UpdateSysmonConfig to apply '$sysmonConfigDst'."
     }
 }
 
@@ -97,4 +161,5 @@ if (Test-Path $notifierExe) {
 Write-Host "`nVaccinationService installed and running!"
 Write-Host "  Config:  C:\ProgramData\VaccinationService\vaccines.json"
 Write-Host "  Logs:    C:\ProgramData\VaccinationService\Logs"
+Write-Host "  Dumps:   C:\ProgramData\VaccinationService\Dumps"
 Write-Host "  Test it: `"$InstallDir\Chupacabra.exe`" --list"

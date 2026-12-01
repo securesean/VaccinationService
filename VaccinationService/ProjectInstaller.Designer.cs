@@ -32,7 +32,7 @@ namespace VaccinationService
             // 
             // serviceInstaller1
             // 
-            this.serviceInstaller1.Description = "Deploys and monitors decoy analysis processes and sandbox artifacts to deter malware execution and alert on tampering.";
+            this.serviceInstaller1.Description = VaccinePaths.ServiceDescription;
             this.serviceInstaller1.DisplayName = VaccinePaths.ServiceDisplayName;
             this.serviceInstaller1.ServiceName = VaccinePaths.ServiceName;
             this.serviceInstaller1.StartType = ServiceStartMode.Automatic;

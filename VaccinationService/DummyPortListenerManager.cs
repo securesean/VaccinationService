@@ -54,12 +54,12 @@ namespace VaccinationService
         private readonly List<TcpListener> _listeners = new List<TcpListener>();
         private readonly List<Task> _acceptTasks = new List<Task>();
         private readonly ConcurrentDictionary<int, DateTime> _lastPortAlertUtc = new ConcurrentDictionary<int, DateTime>();
-        private readonly Action<int, string, string> _onPortProbed;
+        private readonly Action<int, string, ActorAttribution> _onPortProbed;
         private readonly int _alertCooldownSeconds;
         private CancellationTokenSource _cts;
         private bool _disposed;
 
-        public DummyPortListenerManager(Action<int, string, string> onPortProbed, int alertCooldownSeconds = 10)
+        public DummyPortListenerManager(Action<int, string, ActorAttribution> onPortProbed, int alertCooldownSeconds = 10)
         {
             _onPortProbed = onPortProbed;
             _alertCooldownSeconds = Math.Max(0, alertCooldownSeconds);
@@ -114,10 +114,10 @@ namespace VaccinationService
                     int clientLocalPort = remoteEp?.Port ?? 0;
 
                     // Resolve connecting process before closing the socket so the TCP row is still live
-                    string callerInfo = IdentifyLocalTcpClient(clientLocalPort, decoyPort);
+                    ActorAttribution caller = IdentifyLocalTcpClient(clientLocalPort, decoyPort);
 
                     Helper.WriteToLog(
-                        $"ALERT: Loopback decoy port 127.0.0.1:{decoyPort} ({label}) was probed by {callerInfo}!",
+                        $"ALERT: Loopback decoy port 127.0.0.1:{decoyPort} ({label}) was probed by {caller.Summary}!",
                         "ALERT");
 
                     DateTime now = DateTime.UtcNow;
@@ -125,7 +125,7 @@ namespace VaccinationService
                     if ((now - prev).TotalSeconds >= _alertCooldownSeconds)
                     {
                         _lastPortAlertUtc[decoyPort] = now;
-                        _onPortProbed?.Invoke(decoyPort, label, callerInfo);
+                        _onPortProbed?.Invoke(decoyPort, label, caller);
                     }
 
                     client.Close();
@@ -151,22 +151,28 @@ namespace VaccinationService
             }
         }
 
-        private static string IdentifyLocalTcpClient(int clientEphemeralPort, int decoyPort)
+        private static ActorAttribution IdentifyLocalTcpClient(int clientEphemeralPort, int decoyPort)
         {
+            var fallback = new ActorAttribution
+            {
+                ProcessName = clientEphemeralPort > 0 ? $"127.0.0.1:{clientEphemeralPort}" : "local process",
+                Source = "TCP Loopback"
+            };
+
             if (clientEphemeralPort <= 0)
-                return "local process";
+                return fallback;
 
             int bufferSize = 0;
             GetExtendedTcpTable(IntPtr.Zero, ref bufferSize, false, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
             if (bufferSize <= 0)
-                return $"127.0.0.1:{clientEphemeralPort}";
+                return fallback;
 
             IntPtr buffer = Marshal.AllocHGlobal(bufferSize);
             try
             {
                 uint status = GetExtendedTcpTable(buffer, ref bufferSize, false, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
                 if (status != 0)
-                    return $"127.0.0.1:{clientEphemeralPort}";
+                    return fallback;
 
                 int rowCount = Marshal.ReadInt32(buffer);
                 IntPtr rowPtr = IntPtr.Add(buffer, 4);
@@ -177,16 +183,26 @@ namespace VaccinationService
                     var row = (MIB_TCPROW_OWNER_PID)Marshal.PtrToStructure(rowPtr, typeof(MIB_TCPROW_OWNER_PID));
                     if (row.LocalPort == clientEphemeralPort && row.RemotePort == decoyPort && row.owningPid > 0)
                     {
-                        string procName = "unknown";
-                        try
+                        string imgPath = ProcessForensicsService.TryGetProcessImagePath(row.owningPid);
+                        string procName = !string.IsNullOrEmpty(imgPath) ? System.IO.Path.GetFileName(imgPath) : "unknown";
+                        if (procName == "unknown")
                         {
-                            using (var proc = Process.GetProcessById(row.owningPid))
+                            try
                             {
-                                procName = proc.ProcessName + ".exe";
+                                using (var proc = Process.GetProcessById(row.owningPid))
+                                {
+                                    procName = proc.ProcessName + ".exe";
+                                }
                             }
+                            catch { }
                         }
-                        catch { }
-                        return $"{procName} (PID {row.owningPid})";
+                        return new ActorAttribution
+                        {
+                            Pid = row.owningPid,
+                            ProcessName = procName,
+                            ImagePath = imgPath,
+                            Source = "GetExtendedTcpTable"
+                        };
                     }
                     rowPtr = IntPtr.Add(rowPtr, rowSize);
                 }
@@ -197,7 +213,7 @@ namespace VaccinationService
                 Marshal.FreeHGlobal(buffer);
             }
 
-            return $"127.0.0.1:{clientEphemeralPort}";
+            return fallback;
         }
 
         public void Stop()

@@ -7,6 +7,7 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
+using System.Threading.Tasks;
 using VaccinationCommon;
 
 namespace VaccinationService
@@ -30,14 +31,16 @@ namespace VaccinationService
         private readonly ConcurrentDictionary<string, TrackedHoneyFile> _trackedFiles =
             new ConcurrentDictionary<string, TrackedHoneyFile>(StringComparer.OrdinalIgnoreCase);
         private readonly List<FileSystemWatcher> _watchers = new List<FileSystemWatcher>();
-        private readonly Action<string, string, string> _onTampered;
+        private readonly Action<string, string, ActorAttribution> _onTampered;
         private readonly int _alertCooldownSeconds;
+        private readonly int _attributionDelayMs;
         private volatile bool _isCleaningUp;
 
-        public HoneyFileManager(Action<string, string, string> onTampered, int alertCooldownSeconds = 10)
+        public HoneyFileManager(Action<string, string, ActorAttribution> onTampered, int alertCooldownSeconds = 10, int attributionDelayMs = 3000)
         {
             _onTampered = onTampered;
             _alertCooldownSeconds = Math.Max(0, alertCooldownSeconds);
+            _attributionDelayMs = Math.Max(0, attributionDelayMs);
         }
 
         public int DeployedCount => _trackedFiles.Count;
@@ -172,14 +175,31 @@ namespace VaccinationService
             tracked.LastAlertUtc = now;
             tracked.AlreadyFlagged = true;
 
-            string culprit = KillerInvestigator.InvestigateFileTamper(tracked.FullPath);
-            string culpritNote = string.IsNullOrEmpty(culprit) ? "" : $" Suspected process: {culprit}.";
+            Task.Run(async () =>
+            {
+                try
+                {
+                    if (_attributionDelayMs > 0)
+                    {
+                        await Task.Delay(_attributionDelayMs).ConfigureAwait(false);
+                    }
 
-            Helper.WriteToLog(
-                $"ALERT: Ransomware honey-file '{tracked.FullPath}' was {action}!{culpritNote}",
-                "ALERT");
+                    if (_isCleaningUp) return;
 
-            _onTampered?.Invoke(tracked.FullPath, action, culprit);
+                    ActorAttribution culprit = KillerInvestigator.InvestigateFileTamperDetailed(tracked.FullPath);
+                    string culpritNote = culprit == null ? "" : $" Suspected process: {culprit.Summary}.";
+
+                    Helper.WriteToLog(
+                        $"ALERT: Ransomware honey-file '{tracked.FullPath}' was {action}!{culpritNote}",
+                        "ALERT");
+
+                    _onTampered?.Invoke(tracked.FullPath, action, culprit);
+                }
+                catch (Exception ex)
+                {
+                    Helper.WriteToLog($"Error handling honey-file tamper for '{tracked.FullPath}': {ex.Message}", "WARN");
+                }
+            });
         }
 
         private static List<string> ResolveTargetDirectories(IEnumerable<string> rawDirectories)

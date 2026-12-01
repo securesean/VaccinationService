@@ -19,6 +19,9 @@ namespace VaccinationCommon
         public const string ServiceResumed = "ServiceResumed";
         public const string ServiceStopping = "ServiceStopping";
         public const string Heartbeat = "Heartbeat";
+        public const string ActionResult = "ActionResult";
+        public const string ProcessInfoResult = "ProcessInfoResult";
+        public const string NetworkIsolationChanged = "NetworkIsolationChanged";
     }
 
     public static class IpcCommandTypes
@@ -26,6 +29,12 @@ namespace VaccinationCommon
         public const string Pause = "Pause";
         public const string Resume = "Resume";
         public const string Status = "Status";
+        public const string SuspendAndDump = "SuspendAndDump";
+        public const string TerminateProcess = "TerminateProcess";
+        public const string InspectProcess = "InspectProcess";
+        public const string IsolateNetwork = "IsolateNetwork";
+        public const string RestoreNetwork = "RestoreNetwork";
+        public const string RestoreDecoyFile = "RestoreDecoyFile";
     }
 
     [DataContract]
@@ -34,11 +43,17 @@ namespace VaccinationCommon
         [DataMember(Order = 1)]
         public string Command { get; set; }
 
-        /// <summary>
-        /// For Pause: duration in minutes (0 or negative = indefinite until Resume).
-        /// </summary>
         [DataMember(Order = 2)]
         public int DurationMinutes { get; set; }
+
+        [DataMember(Order = 3)]
+        public int TargetPid { get; set; }
+
+        [DataMember(Order = 4)]
+        public string TargetImagePath { get; set; }
+
+        [DataMember(Order = 5)]
+        public string RequestId { get; set; }
 
         public string ToJsonLine()
         {
@@ -111,6 +126,35 @@ namespace VaccinationCommon
 
         [DataMember(Order = 16)]
         public string ResumeAtUtc { get; set; }
+
+        // Structured actor fields for interactive Toast actions & suppression rules
+        [DataMember(Order = 17)]
+        public int? ActorPid { get; set; }
+
+        [DataMember(Order = 18)]
+        public string ActorName { get; set; }
+
+        [DataMember(Order = 19)]
+        public string ActorPath { get; set; }
+
+        [DataMember(Order = 20)]
+        public string TargetName { get; set; }
+
+        // Action & Forensic Inspection response fields
+        [DataMember(Order = 21)]
+        public string RequestId { get; set; }
+
+        [DataMember(Order = 22)]
+        public bool ActionSucceeded { get; set; }
+
+        [DataMember(Order = 23)]
+        public string DumpFilePath { get; set; }
+
+        [DataMember(Order = 24)]
+        public ProcessForensicInfo ProcessInfo { get; set; }
+
+        [DataMember(Order = 25)]
+        public bool IsNetworkIsolated { get; set; }
 
         public static NotificationEvent Create(string eventType, string message = null)
         {

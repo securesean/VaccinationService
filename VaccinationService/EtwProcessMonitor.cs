@@ -31,6 +31,7 @@ namespace VaccinationService
             public int TargetPid { get; set; }
             public int CallerPid { get; set; }
             public string CallerImage { get; set; }
+            public string CallerPath { get; set; }
             public DateTime TimestampUtc { get; set; }
         }
 
@@ -377,21 +378,28 @@ namespace VaccinationService
                 if (targetPid <= 0 || callerPid <= 0 || callerPid == targetPid)
                     return;
 
-                string callerImage = "unknown";
-                try
+                string callerPath = ProcessForensicsService.TryGetProcessImagePath(callerPid);
+                string callerImage = !string.IsNullOrEmpty(callerPath)
+                    ? System.IO.Path.GetFileName(callerPath)
+                    : "unknown";
+                if (callerImage == "unknown")
                 {
-                    using (var proc = Process.GetProcessById(callerPid))
+                    try
                     {
-                        callerImage = proc.ProcessName + ".exe";
+                        using (var proc = Process.GetProcessById(callerPid))
+                        {
+                            callerImage = proc.ProcessName + ".exe";
+                        }
                     }
+                    catch { }
                 }
-                catch { }
 
                 _recentTerminations[targetPid] = new TerminateAttribution
                 {
                     TargetPid = targetPid,
                     CallerPid = callerPid,
                     CallerImage = callerImage,
+                    CallerPath = callerPath,
                     TimestampUtc = DateTime.UtcNow
                 };
 
@@ -410,7 +418,7 @@ namespace VaccinationService
             catch { }
         }
 
-        public TerminateAttribution TryGetRecentKiller(int targetPid, int maxAgeSeconds = 15)
+        public TerminateAttribution TryGetRecentKiller(int targetPid, int maxAgeSeconds = 30)
         {
             if (_recentTerminations.TryGetValue(targetPid, out var attr))
             {

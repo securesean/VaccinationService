@@ -46,6 +46,10 @@
       <Project>{F5936CFC-1EFD-4131-BF7E-6D811FD1B97D}</Project>
       <Name>VaccinationService</Name>
     </ProjectReference>
+    <ProjectReference Include="..\VaccinationNotifier\VaccinationNotifier.csproj">
+      <Project>{B2F8C531-9A4D-4E02-C3B6-221D5A9E3F21}</Project>
+      <Name>VaccinationNotifier</Name>
+    </ProjectReference>
     <ProjectReference Include="..\GoatExe\GoatExe.csproj">
       <Project>{8C543CDE-2DDE-45FE-BD7B-4D519AF0EDD8}</Project>
       <Name>GoatExe</Name>

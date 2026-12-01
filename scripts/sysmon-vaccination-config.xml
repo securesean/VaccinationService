@@ -1,0 +1,96 @@
+<Sysmon schemaversion="4.90">
+  <!--
+    Lightweight Sysmon configuration tailored for VaccinationService attribution:
+      - Event ID 10 (ProcessAccess): Captures exact killer PID & Image when anything
+        opens a handle to terminate a decoy inside \VaccinationService\Binaries\
+      - Event ID 8  (CreateRemoteThread): Captures remote thread injection into decoys
+      - Event ID 11 (FileCreate) & Event ID 23 (FileDelete): Captures exact actor PID
+        & Image when anything overwrites or deletes honey-files or sentinel files
+  -->
+  <HashAlgorithms>sha256</HashAlgorithms>
+  <EventFiltering>
+
+    <!-- ProcessAccess targeting VaccinationService decoy binaries -->
+    <RuleGroup name="VaccinationProcessAccess" groupRelation="or">
+      <ProcessAccess onmatch="include">
+        <TargetImage condition="contains">\VaccinationService\Binaries\</TargetImage>
+      </ProcessAccess>
+    </RuleGroup>
+    <RuleGroup name="VaccinationProcessAccessExclusions" groupRelation="or">
+      <ProcessAccess onmatch="exclude">
+        <SourceImage condition="end with">\VaccinationService.exe</SourceImage>
+        <SourceImage condition="is">C:\Windows\System32\csrss.exe</SourceImage>
+      </ProcessAccess>
+    </RuleGroup>
+
+    <!-- Remote thread injection targeting decoy binaries -->
+    <RuleGroup name="VaccinationRemoteThread" groupRelation="or">
+      <CreateRemoteThread onmatch="include">
+        <TargetImage condition="contains">\VaccinationService\Binaries\</TargetImage>
+      </CreateRemoteThread>
+    </RuleGroup>
+
+    <!-- Honey-file & sentinel file creation/overwrite -->
+    <RuleGroup name="VaccinationFileCreate" groupRelation="or">
+      <FileCreate onmatch="include">
+        <TargetFilename condition="contains">_00_canary</TargetFilename>
+        <TargetFilename condition="end with">\INTERNAL\__empty</TargetFilename>
+        <TargetFilename condition="end with">\aaa_TouchMeNot_.txt</TargetFilename>
+        <TargetFilename condition="end with">\a\b\c\d.txt</TargetFilename>
+        <TargetFilename condition="end with">\a\foobar.bmp</TargetFilename>
+        <TargetFilename condition="end with">\a\foobar.doc</TargetFilename>
+        <TargetFilename condition="end with">\a\foobar.gif</TargetFilename>
+        <TargetFilename condition="end with">\take_screenshot.ps1</TargetFilename>
+        <TargetFilename condition="end with">\loaddll.exe</TargetFilename>
+        <TargetFilename condition="end with">\email.doc</TargetFilename>
+        <TargetFilename condition="end with">\email.htm</TargetFilename>
+        <TargetFilename condition="end with">\123\email.docx</TargetFilename>
+        <TargetFilename condition="end with">\Symbols\aagmmc.pdb</TargetFilename>
+        <TargetFilename condition="end with">\cuckoo\agent.py</TargetFilename>
+        <TargetFilename condition="end with">\cuckoo\dll\cuckoomon.dll</TargetFilename>
+        <TargetFilename condition="end with">\analysis\sample.log</TargetFilename>
+        <TargetFilename condition="end with">\sandbox\starter.cfg</TargetFilename>
+        <TargetFilename condition="end with">\iDEFENSE\SysAnalyzer\sysanalyzer.cfg</TargetFilename>
+        <TargetFilename condition="end with">\insidetm\sandbox.cfg</TargetFilename>
+        <TargetFilename condition="end with">\FLARE\flarevm.txt</TargetFilename>
+      </FileCreate>
+    </RuleGroup>
+    <RuleGroup name="VaccinationFileCreateExclusions" groupRelation="or">
+      <FileCreate onmatch="exclude">
+        <Image condition="end with">\VaccinationService.exe</Image>
+      </FileCreate>
+    </RuleGroup>
+
+    <!-- Honey-file & sentinel file deletion (ArchiveDirectory disabled via FileDeleteDetected) -->
+    <RuleGroup name="VaccinationFileDelete" groupRelation="or">
+      <FileDeleteDetected onmatch="include">
+        <TargetFilename condition="contains">_00_canary</TargetFilename>
+        <TargetFilename condition="end with">\INTERNAL\__empty</TargetFilename>
+        <TargetFilename condition="end with">\aaa_TouchMeNot_.txt</TargetFilename>
+        <TargetFilename condition="end with">\a\b\c\d.txt</TargetFilename>
+        <TargetFilename condition="end with">\a\foobar.bmp</TargetFilename>
+        <TargetFilename condition="end with">\a\foobar.doc</TargetFilename>
+        <TargetFilename condition="end with">\a\foobar.gif</TargetFilename>
+        <TargetFilename condition="end with">\take_screenshot.ps1</TargetFilename>
+        <TargetFilename condition="end with">\loaddll.exe</TargetFilename>
+        <TargetFilename condition="end with">\email.doc</TargetFilename>
+        <TargetFilename condition="end with">\email.htm</TargetFilename>
+        <TargetFilename condition="end with">\123\email.docx</TargetFilename>
+        <TargetFilename condition="end with">\Symbols\aagmmc.pdb</TargetFilename>
+        <TargetFilename condition="end with">\cuckoo\agent.py</TargetFilename>
+        <TargetFilename condition="end with">\cuckoo\dll\cuckoomon.dll</TargetFilename>
+        <TargetFilename condition="end with">\analysis\sample.log</TargetFilename>
+        <TargetFilename condition="end with">\sandbox\starter.cfg</TargetFilename>
+        <TargetFilename condition="end with">\iDEFENSE\SysAnalyzer\sysanalyzer.cfg</TargetFilename>
+        <TargetFilename condition="end with">\insidetm\sandbox.cfg</TargetFilename>
+        <TargetFilename condition="end with">\FLARE\flarevm.txt</TargetFilename>
+      </FileDeleteDetected>
+    </RuleGroup>
+    <RuleGroup name="VaccinationFileDeleteExclusions" groupRelation="or">
+      <FileDeleteDetected onmatch="exclude">
+        <Image condition="end with">\VaccinationService.exe</Image>
+      </FileDeleteDetected>
+    </RuleGroup>
+
+  </EventFiltering>
+</Sysmon>
