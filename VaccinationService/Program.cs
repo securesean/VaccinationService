@@ -31,7 +31,8 @@ namespace VaccinationService
             {
                 try
                 {
-                    ServiceInstallManager.Install();
+                    bool skipRussian = ServiceInstallManager.HasFlag(args, "-SkipRussianKeyboard", "--skip-russian-keyboard");
+                    ServiceInstallManager.Install(enableRussianKeyboard: !skipRussian);
                     return 0;
                 }
                 catch (Exception ex)

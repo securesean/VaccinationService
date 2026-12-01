@@ -136,8 +136,25 @@ namespace VaccinationService.Tests
         private static void TestConfigRoundTrip()
         {
             var original = VaccineConfig.CreateDefault();
-            Assert(original.Goats.Count >= 5, "Default config should include multiple goat profiles");
-            Assert(original.DecoyFiles.Count >= 15, "Default config should include curated decoy sentinel files");
+            Assert(original.Goats.Count >= 500, $"Default config should include full sandbox/AV/EDR goat catalog, got {original.Goats.Count}");
+            Assert(original.DecoyFiles.Count >= 30, "Default config should include curated decoy sentinel files");
+            Assert(original.DecoyFiles.Contains(@"C:\Micr\mirc.ini"), "Default DecoyFiles should include C:\\Micr\\mirc.ini");
+            Assert(original.DecoyFiles.Contains(@"C:\Micr\script.ini"), "Default DecoyFiles should include C:\\Micr\\script.ini");
+
+            var uniqueGoats = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int enabledGoats = 0;
+            foreach (var g in original.Goats)
+            {
+                Assert(uniqueGoats.Add(g.ExecutableName), $"Duplicate goat executable in default catalog: {g.ExecutableName}");
+                if (g.Enabled) enabledGoats++;
+            }
+            Assert(enabledGoats >= 20 && enabledGoats <= 50, $"Default enabled goat count should stay resource-friendly (20-50), got {enabledGoats}");
+            Assert(uniqueGoats.Contains("sample.exe") && uniqueGoats.Contains("AgentSimulator.exe") && uniqueGoats.Contains("BehaviorDumper.exe") &&
+                   uniqueGoats.Contains("VBoxService.exe") && uniqueGoats.Contains("vmtoolsd.exe") && uniqueGoats.Contains("ImmunityDebugger.exe") &&
+                   uniqueGoats.Contains("CSFalconService.exe") && uniqueGoats.Contains("Tanium.exe") && uniqueGoats.Contains("avp.exe") &&
+                   uniqueGoats.Contains("kav.exe") && uniqueGoats.Contains("MBAMService.exe") && uniqueGoats.Contains("SentinelAgent.exe"),
+                "Default goat catalog is missing expected sandbox/AV/EDR entries");
+
             Assert(original.DecoyDirectories.Count >= 20, "Default config should include curated decoy directories");
             Assert(original.DecoyRegistryKeys.Count >= 3, "Default config should include decoy registry keys");
             Assert(original.DecoyMutexes.Count >= 2, "Default config should include decoy mutexes");

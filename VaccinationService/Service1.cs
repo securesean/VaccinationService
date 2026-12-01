@@ -425,18 +425,35 @@ namespace VaccinationService
         private void StartAllEnabledGoats()
         {
             if (_config?.Goats == null) return;
+            int launched = 0;
             foreach (var profile in _config.Goats)
             {
                 if (profile == null || !profile.Enabled) continue;
                 try
                 {
+                    if (!Environment.UserInteractive && launched > 0 && launched % 10 == 0)
+                    {
+                        try { RequestAdditionalTime(30000); } catch { }
+                    }
                     DeployAndStartGoat(profile);
+                    launched++;
                 }
                 catch (Exception ex)
                 {
                     Helper.WriteToLog($"Failed to deploy/start goat '{profile.ExecutableName}': {ex.Message}", "ERROR");
                 }
             }
+        }
+
+        private static bool HasCustomVersionMetadata(GoatProfile profile)
+        {
+            return profile != null && (
+                !string.IsNullOrWhiteSpace(profile.FileDescription) ||
+                !string.IsNullOrWhiteSpace(profile.ProductName) ||
+                !string.IsNullOrWhiteSpace(profile.CompanyName) ||
+                !string.IsNullOrWhiteSpace(profile.FileVersion) ||
+                !string.IsNullOrWhiteSpace(profile.ProductVersion) ||
+                !string.IsNullOrWhiteSpace(profile.LegalCopyright));
         }
 
         private void DeployAndStartGoat(GoatProfile profile)
@@ -460,14 +477,17 @@ namespace VaccinationService
             // Copy fresh template binary and stamp PE VersionInfo + distinct PE Icon
             File.Copy(_goatTemplatePath, targetExePath, overwrite: true);
 
-            try
+            if (HasCustomVersionMetadata(profile))
             {
-                VersionResourceWriter.StampVersionInfo(targetExePath, profile);
-                Helper.WriteToLog($"Stamped PE file metadata for '{exeName}' ({profile.ProductName} {profile.FileVersion}).");
-            }
-            catch (Exception ex)
-            {
-                Helper.WriteToLog($"Warning: Could not stamp PE VersionInfo on '{exeName}': {ex.Message}", "WARN");
+                try
+                {
+                    VersionResourceWriter.StampVersionInfo(targetExePath, profile);
+                    Helper.WriteToLog($"Stamped PE file metadata for '{exeName}' ({profile.ProductName} {profile.FileVersion}).");
+                }
+                catch (Exception ex)
+                {
+                    Helper.WriteToLog($"Warning: Could not stamp PE VersionInfo on '{exeName}': {ex.Message}", "WARN");
+                }
             }
 
             if (!string.IsNullOrWhiteSpace(profile.IconAccentHex))

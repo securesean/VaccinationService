@@ -200,6 +200,8 @@ namespace VaccinationCommon
                     @"C:\a\foobar.bmp",
                     @"C:\a\foobar.doc",
                     @"C:\a\foobar.gif",
+                    @"C:\a\foobar.txt",
+                    @"C:\a\foobar.exe",
                     @"C:\take_screenshot.ps1",
                     @"C:\loaddll.exe",
                     @"C:\email.doc",
@@ -207,15 +209,34 @@ namespace VaccinationCommon
                     @"C:\123\email.doc",
                     @"C:\123\email.docx",
                     @"C:\Symbols\aagmmc.pdb",
+                    @"C:\myapp.exe",
+                    @"C:\testapp.exe",
 
-                    // Sandbox framework & analysis harness sentinel files (Cuckoo/CAPE, iDefense, FLARE-VM)
+                    // Classic AV emulator mIRC & sandbox sentinel files (Bitdefender / Avast / AVG / Kaspersky emulators)
+                    @"C:\Micr\mirc.ini",
+                    @"C:\Micr\script.ini",
+                    @"C:\mIRC\mirc.ini",
+                    @"C:\mIRC\script.ini",
+
+                    // Sandbox framework & analysis harness sentinel files (Cuckoo/CAPE, Joe Sandbox, Any.Run, iDefense, FLARE-VM)
                     @"C:\cuckoo\agent.py",
                     @"C:\cuckoo\dll\cuckoomon.dll",
                     @"C:\analysis\sample.log",
                     @"C:\sandbox\starter.cfg",
+                    @"C:\sandbox\sample.exe",
+                    @"C:\joesandbox\agent.cfg",
+                    @"C:\anyrun\agent.cfg",
+                    @"C:\hybrid-analysis\sample.cfg",
+                    @"C:\Triage\agent.cfg",
+                    @"C:\CWSandbox\cwsandbox.cfg",
+                    @"C:\Anubis\anubis.cfg",
+                    @"C:\Norman\Sandbox\norman.cfg",
+                    @"C:\BusterSandboxAnalyzer\bsa.cfg",
                     @"C:\iDEFENSE\SysAnalyzer\sysanalyzer.cfg",
                     @"C:\insidetm\sandbox.cfg",
-                    @"C:\FLARE\flarevm.txt"
+                    @"C:\FLARE\flarevm.txt",
+                    @"%ProgramData%\Cuckoo\cuckoo.cfg",
+                    @"%ProgramData%\Sandboxie\Sandboxie.ini"
                 },
                 DecoyDirectories = new List<string>
                 {
@@ -323,179 +344,7 @@ namespace VaccinationCommon
                 },
                 EnableEtwKillerMonitor = false,
                 AttributionDelayMs = 3000,
-                Goats = new List<GoatProfile>
-                {
-                    new GoatProfile
-                    {
-                        ExecutableName = "Wireshark.exe",
-                        Subdirectory = "Wireshark",
-                        Enabled = true,
-                        WindowTitle = "The Wireshark Network Analyzer",
-                        WindowClass = "Qt5QWindowIcon",
-                        FileDescription = "Wireshark",
-                        ProductName = "Wireshark",
-                        CompanyName = "The Wireshark developer community",
-                        FileVersion = "4.2.5.0",
-                        ProductVersion = "4.2.5",
-                        OriginalFilename = "Wireshark.exe",
-                        InternalName = "Wireshark",
-                        LegalCopyright = "Copyright © 1998-2024 Gerald Combs and contributors.",
-                        IconAccentHex = "#1679A7"
-                    },
-                    new GoatProfile
-                    {
-                        ExecutableName = "ollydbg.exe",
-                        Subdirectory = "OllyDbg",
-                        Enabled = true,
-                        WindowTitle = "OllyDbg",
-                        WindowClass = "OLLYDBG",
-                        FileDescription = "OllyDbg 32-bit Assembler Level Analysing Debugger",
-                        ProductName = "OllyDbg",
-                        CompanyName = "Oleh Yuschuk",
-                        FileVersion = "2.0.1.0",
-                        ProductVersion = "2.01",
-                        OriginalFilename = "ollydbg.exe",
-                        InternalName = "ollydbg",
-                        LegalCopyright = "Copyright © 2000-2013 Oleh Yuschuk",
-                        IconAccentHex = "#C49A00"
-                    },
-                    new GoatProfile
-                    {
-                        ExecutableName = "x64dbg.exe",
-                        Subdirectory = "x64dbg",
-                        Enabled = true,
-                        WindowTitle = "x64dbg",
-                        WindowClass = "Qt5QWindowIcon",
-                        FileDescription = "x64dbg",
-                        ProductName = "x64dbg",
-                        CompanyName = "x64dbg",
-                        FileVersion = "0.0.1.0",
-                        ProductVersion = "0.0.1",
-                        OriginalFilename = "x64dbg.exe",
-                        InternalName = "x64dbg",
-                        LegalCopyright = "Copyright © x64dbg",
-                        IconAccentHex = "#2E6DB4"
-                    },
-                    new GoatProfile
-                    {
-                        ExecutableName = "ProcessHacker.exe",
-                        Subdirectory = "ProcessHacker",
-                        Enabled = true,
-                        WindowTitle = "Process Hacker",
-                        WindowClass = "ProcessHacker",
-                        FileDescription = "Process Hacker",
-                        ProductName = "Process Hacker",
-                        CompanyName = "Process Hacker",
-                        FileVersion = "2.39.0.124",
-                        ProductVersion = "2.39",
-                        OriginalFilename = "ProcessHacker.exe",
-                        InternalName = "ProcessHacker",
-                        LegalCopyright = "Copyright © Process Hacker",
-                        IconAccentHex = "#1E7F43"
-                    },
-                    new GoatProfile
-                    {
-                        ExecutableName = "Procmon.exe",
-                        Subdirectory = "Sysinternals",
-                        Enabled = true,
-                        WindowTitle = "Process Monitor - Sysinternals: www.sysinternals.com",
-                        WindowClass = "PROCMON_WINDOW_CLASS",
-                        FileDescription = "Process Monitor",
-                        ProductName = "Sysinternals Process Monitor",
-                        CompanyName = "Sysinternals - www.sysinternals.com",
-                        FileVersion = "3.96.0.0",
-                        ProductVersion = "3.96",
-                        OriginalFilename = "Procmon.exe",
-                        InternalName = "Procmon",
-                        LegalCopyright = "Copyright © 1996-2024 Mark Russinovich and Bryce Cogswell",
-                        IconAccentHex = "#3A5FCD"
-                    },
-                    new GoatProfile
-                    {
-                        ExecutableName = "Fiddler.exe",
-                        Subdirectory = "Fiddler",
-                        Enabled = true,
-                        WindowTitle = "Progress Telerik Fiddler Web Debugger",
-                        WindowClass = "FiddlerMainForm",
-                        FileDescription = "Fiddler Web Debugger",
-                        ProductName = "Fiddler",
-                        CompanyName = "Progress Software Corporation",
-                        FileVersion = "5.0.20242.10753",
-                        ProductVersion = "5.0.20242",
-                        OriginalFilename = "Fiddler.exe",
-                        InternalName = "Fiddler",
-                        LegalCopyright = "Copyright © 2003-2024 Progress Software Corporation",
-                        IconAccentHex = "#5CB85C"
-                    },
-                    new GoatProfile
-                    {
-                        ExecutableName = "dumpcap.exe",
-                        Subdirectory = "Wireshark",
-                        Enabled = true,
-                        WindowTitle = "Dumpcap",
-                        WindowClass = "ConsoleWindowClass",
-                        FileDescription = "Dumpcap",
-                        ProductName = "Wireshark",
-                        CompanyName = "The Wireshark developer community",
-                        FileVersion = "4.2.5.0",
-                        ProductVersion = "4.2.5",
-                        OriginalFilename = "dumpcap.exe",
-                        InternalName = "dumpcap",
-                        LegalCopyright = "Copyright © 1998-2024 Gerald Combs and contributors.",
-                        IconAccentHex = "#1679A7"
-                    },
-                    new GoatProfile
-                    {
-                        ExecutableName = "ida64.exe",
-                        Subdirectory = "IDA",
-                        Enabled = true,
-                        WindowTitle = "IDA - Quick start",
-                        WindowClass = "Qt5152QWindowIcon",
-                        FileDescription = "The Interactive Disassembler",
-                        ProductName = "IDA Pro",
-                        CompanyName = "Hex-Rays SA",
-                        FileVersion = "8.3.0.230608",
-                        ProductVersion = "8.3",
-                        OriginalFilename = "ida64.exe",
-                        InternalName = "ida64",
-                        LegalCopyright = "Copyright © 2023 Hex-Rays SA",
-                        IconAccentHex = "#7A42A8"
-                    },
-                    new GoatProfile
-                    {
-                        ExecutableName = "HTTPDebuggerUI.exe",
-                        Subdirectory = "HTTPDebugger",
-                        Enabled = false,
-                        WindowTitle = "HTTP Debugger Pro",
-                        WindowClass = "HTTPDebuggerProWindow",
-                        FileDescription = "HTTP Debugger Pro",
-                        ProductName = "HTTP Debugger Pro",
-                        CompanyName = "HttpDebugger.com",
-                        FileVersion = "9.0.0.0",
-                        ProductVersion = "9.0",
-                        OriginalFilename = "HTTPDebuggerUI.exe",
-                        InternalName = "HTTPDebuggerUI",
-                        LegalCopyright = "Copyright © HttpDebugger.com",
-                        IconAccentHex = "#D9534F"
-                    },
-                    new GoatProfile
-                    {
-                        ExecutableName = "VBoxTray.exe",
-                        Subdirectory = "VirtualBox",
-                        Enabled = false,
-                        WindowTitle = "VBoxTrayToolWnd",
-                        WindowClass = "VBoxTrayToolWndClass",
-                        FileDescription = "VirtualBox Guest Additions Tray Application",
-                        ProductName = "Oracle VM VirtualBox Guest Additions",
-                        CompanyName = "Oracle Corporation",
-                        FileVersion = "7.0.14.161095",
-                        ProductVersion = "7.0.14",
-                        OriginalFilename = "VBoxTray.exe",
-                        InternalName = "VBoxTray",
-                        LegalCopyright = "Copyright © 2009-2024 Oracle Corporation",
-                        IconAccentHex = "#2068A8"
-                    }
-                }
+                Goats = GoatCatalog.CreateDefaultGoats()
             };
         }
 

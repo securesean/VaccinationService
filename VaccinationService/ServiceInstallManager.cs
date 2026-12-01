@@ -274,7 +274,22 @@ namespace VaccinationService
             return installedExePath;
         }
 
-        public static void Install(string sourceDirectory = null, string installDirectory = null)
+        public static bool HasFlag(string[] args, params string[] flagNames)
+        {
+            if (args == null || flagNames == null) return false;
+            foreach (string arg in args)
+            {
+                if (string.IsNullOrWhiteSpace(arg)) continue;
+                foreach (string name in flagNames)
+                {
+                    if (string.Equals(arg, name, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        public static void Install(string sourceDirectory = null, string installDirectory = null, bool enableRussianKeyboard = true)
         {
             if (!IsAdministrator())
             {
@@ -323,6 +338,11 @@ namespace VaccinationService
                 VaccinePaths.ServiceDisplayName,
                 VaccinePaths.ServiceDescription,
                 binaryPathArg);
+
+            if (enableRussianKeyboard)
+            {
+                TryEnableRussianKeyboardLayout();
+            }
 
             Console.WriteLine($"Windows service '{VaccinePaths.ServiceName}' installed successfully.");
             Console.WriteLine($"  Service binary path: {binaryPathArg}");
@@ -742,6 +762,48 @@ namespace VaccinationService
             {
                 Console.WriteLine($"  Warning: Timed out waiting for '{serviceName}' to stop.");
                 return true;
+            }
+        }
+
+        private static void TryEnableRussianKeyboardLayout()
+        {
+            try
+            {
+                const string script =
+                    "$l = Get-WinUserLanguageList; " +
+                    "if ($l -and -not ($l | Where-Object { $_.LanguageTag -ieq 'ru-RU' })) { " +
+                    "$l.Add('ru-RU'); Set-WinUserLanguageList -LanguageList $l -Force; Write-Output 'ADDED' " +
+                    "} else { Write-Output 'PRESENT' }";
+
+                var psi = new ProcessStartInfo
+                {
+                    FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
+                    Arguments = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"{script}\"",
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true
+                };
+
+                using (var proc = Process.Start(psi))
+                {
+                    if (proc != null && proc.WaitForExit(15000) && proc.ExitCode == 0)
+                    {
+                        string output = (proc.StandardOutput.ReadToEnd() ?? string.Empty).Trim();
+                        if (output.IndexOf("ADDED", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            Console.WriteLine("  Enabled Russian (ru-RU) keyboard layout vaccine (primary input language preserved).");
+                        }
+                        else
+                        {
+                            Console.WriteLine("  Russian (ru-RU) keyboard layout vaccine is already enabled.");
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Best effort; non-fatal on headless/Core systems without International module
             }
         }
 

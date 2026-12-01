@@ -18,7 +18,9 @@ param(
 
     [switch]$SkipSysmonInstall,
 
-    [switch]$UpdateSysmonConfig
+    [switch]$UpdateSysmonConfig,
+
+    [switch]$SkipRussianKeyboard
 )
 
 $ErrorActionPreference = "Stop"
@@ -124,6 +126,25 @@ if (-not $SkipSysmonInstall) {
         Write-Host "Existing Sysmon service '$($sysmonSvc.Name)' detected (leaving your existing Sysmon config intact)."
         Write-Host "  Tip: Ensure your Sysmon config logs ProcessAccess (Event ID 10) for '\VaccinationService\Binaries\'"
         Write-Host "       or re-run with -UpdateSysmonConfig to apply '$sysmonConfigDst'."
+    }
+}
+
+# Enable Russian (ru-RU) keyboard layout vaccine (preserves existing primary input language)
+if (-not $SkipRussianKeyboard) {
+    Write-Host "Ensuring Russian (ru-RU) keyboard layout vaccine is enabled..."
+    try {
+        $langList = Get-WinUserLanguageList
+        if ($langList | Where-Object { $_.LanguageTag -ieq "ru-RU" }) {
+            Write-Host "  Russian (ru-RU) keyboard layout is already enabled."
+        }
+        else {
+            $langList.Add("ru-RU")
+            Set-WinUserLanguageList -LanguageList $langList -Force
+            Write-Host "  Added Russian (ru-RU) keyboard layout (primary input language preserved)."
+        }
+    }
+    catch {
+        Write-Warning "Could not automatically enable Russian (ru-RU) keyboard layout ($($_.Exception.Message))."
     }
 }
 

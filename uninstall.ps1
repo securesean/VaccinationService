@@ -16,7 +16,9 @@
 param(
     [string]$InstallDir = (Join-Path $env:ProgramFiles "VaccinationService"),
 
-    [switch]$RemoveData
+    [switch]$RemoveData,
+
+    [switch]$RemoveRussianKeyboard
 )
 
 $ErrorActionPreference = "Stop"
@@ -193,6 +195,21 @@ if ($RemoveData) {
         if (-not (Remove-DirectoryWithRetry -DirectoryPath $userDataDir)) {
             Write-Warning "Some files in '$userDataDir' could not be removed."
         }
+    }
+}
+
+# 8. Optionally remove Russian (ru-RU) keyboard layout if requested
+if ($RemoveRussianKeyboard) {
+    try {
+        $langList = Get-WinUserLanguageList
+        $remaining = @($langList | Where-Object { $_.LanguageTag -ine "ru-RU" })
+        if ($remaining.Count -gt 0 -and $remaining.Count -lt $langList.Count) {
+            Write-Host "Removing Russian (ru-RU) keyboard layout..."
+            Set-WinUserLanguageList -LanguageList $remaining -Force
+        }
+    }
+    catch {
+        Write-Warning "Could not remove Russian (ru-RU) keyboard layout: $($_.Exception.Message)"
     }
 }
 

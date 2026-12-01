@@ -23,6 +23,8 @@ param(
 
     [switch]$UpdateSysmonConfig,
 
+    [switch]$SkipRussianKeyboard,
+
     [switch]$NoStart
 )
 
@@ -112,6 +114,7 @@ $filesToDeploy = @(
     "Chupacabra.exe",
     "Chupacabra.exe.config",
     "sysmon-vaccination-config.xml",
+    "Manage-CisKeyboardVaccine.ps1",
     "uninstall.ps1",
     "vaccines.json"
 )
@@ -184,11 +187,34 @@ if (-not $SkipSysmonInstall -and (Test-Path $sysmonConfigDst)) {
     }
 }
 
+# Enable Russian (ru-RU) keyboard layout vaccine (preserves existing primary input language)
+if (-not $SkipRussianKeyboard) {
+    Write-Host "Ensuring Russian (ru-RU) keyboard layout vaccine is enabled..."
+    try {
+        $langList = Get-WinUserLanguageList
+        if ($langList | Where-Object { $_.LanguageTag -ieq "ru-RU" }) {
+            Write-Host "  Russian (ru-RU) keyboard layout is already enabled."
+        }
+        else {
+            $langList.Add("ru-RU")
+            Set-WinUserLanguageList -LanguageList $langList -Force
+            Write-Host "  Added Russian (ru-RU) keyboard layout (primary input language preserved)."
+        }
+    }
+    catch {
+        Write-Warning "Could not automatically enable Russian (ru-RU) keyboard layout ($($_.Exception.Message)). You can enable it manually via Manage-CisKeyboardVaccine.ps1 -Enable."
+    }
+}
+
 # Register/configure the Windows Service pointing to the installed executable
 $serviceExe = Join-Path $normalizedInstall "VaccinationService.exe"
 if ($normalizedInstall.Equals(([IO.Path]::GetFullPath($defaultInstallDir)).TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
     Write-Host "Registering Windows Service via VaccinationService.exe -Install..."
-    & $serviceExe -Install
+    $installArgs = @("-Install")
+    if ($SkipRussianKeyboard) {
+        $installArgs += "-SkipRussianKeyboard"
+    }
+    & $serviceExe @installArgs
     if ($LASTEXITCODE -ne 0) {
         throw "VaccinationService.exe -Install failed with exit code $LASTEXITCODE."
     }

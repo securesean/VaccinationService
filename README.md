@@ -20,6 +20,7 @@
 
 - [Overview](#overview)
 - [How It Works (Architecture)](#how-it-works-architecture)
+- [Real-Time Alerts & Process Investigation UI](#real-time-alerts--process-investigation-ui)
 - [Defense Layers & Incident-Response Features](#defense-layers--incident-response-features)
 - [Quick Build & Portable Deployment](#quick-build--portable-deployment)
 - [Alternative Installation & Uninstall Options](#alternative-installation--uninstall-options)
@@ -77,19 +78,36 @@ flowchart TB
 
 ---
 
+## Real-Time Alerts & Process Investigation UI
+
+Whenever a decoy process is killed, a tripwire pipe or port is probed, or a honey-file is tampered with, **VaccinationNotifier** pops a native Windows 10/11 Toast alert with killer/caller attribution and one-click incident-response buttons (**Suspend**, **Terminate**, **VT**, and **Don't Show**):
+
+<p align="center">
+  <img src="assets/alert.png" alt="VaccinationService native Windows Toast alert showing decoy kill attribution and incident-response buttons" width="360" />
+</p>
+
+Clicking **VT** on any alert immediately opens a VirusTotal SHA-256 lookup in your browser and launches the built-in **VaccinationService Process Investigation** window—displaying automated Analyst Indicators (unsigned executable, RWX `MEM_PRIVATE` / `MEM_IMAGE` injection regions, unsigned loaded modules), process tree, loaded DLLs, active TCP connections, and one-click **Suspend & Dump Memory** / **Terminate Process** response buttons:
+
+<p align="center">
+  <img src="assets/AnalysisOfProcess.png" alt="VaccinationService Process Investigation window analyzing a triggered process" width="85%" />
+</p>
+
+---
+
 ## Defense Layers & Incident-Response Features
 
 | # | Capability | Details |
 | :-: | :--- | :--- |
-| 1 | **Deep Process Impersonation** | Copies `GoatExe.exe` into realistic subdirectories inside `%ProgramData%\VaccinationService\Binaries\` (e.g., `Wireshark\Wireshark.exe`, `Sysinternals\Procmon.exe`, `OllyDbg\ollydbg.exe`), stamps authentic `RT_VERSION` metadata + distinct 32×32 PE icons, and launches a stealth top-level Win32 window (`WS_EX_TOOLWINDOW \| WS_EX_NOACTIVATE \| WS_EX_LAYERED` at 0% opacity, off-screen) in the active user session. |
-| 2 | **Benign Registry Decoys** | Creates commonly checked VM software keys (`Oracle\VirtualBox Guest Additions`, `VMware, Inc.\VMware Tools`, `SOFTWARE\Wine`) only if absent and cleanly rolls back only keys it created. Strictly blocks hardware/driver paths (`Disk\Enum`, `HARDWARE\DESCRIPTION`, `ACPI`, `SAM`, `SECURITY`). |
-| 3 | **Decoy Mutexes & Tripwire Pipes** | Holds zero-cost mutexes (`Global\ProcmonExternalLoggerMutex`, `Global\VBoxTrayIPC`, `Global\Sandboxie_SingleInstanceMutex_Control`) and listens on tripwire Named Pipes (`\\.\pipe\cuckoo`, `\\.\pipe\VBoxMiniRdDN`) with exact caller PID lookup via `GetNamedPipeClientProcessId`. |
-| 4 | **Ransomware Honey-Files** | Places hidden canary documents (`!_00_canary_budget.docx`, `!_00_canary_statement.pdf`, `!_00_canary_ledger.xlsx`) with valid PDF/ZIP headers into Documents folders, monitored via `FileSystemWatcher` + periodic SHA-256 verification + optional NTFS Audit SACL (Event ID `4663`). Modified honey-files are preserved on shutdown for forensics. |
-| 5 | **Loopback Dummy Ports** | Binds strictly on `127.0.0.1` (default port `2042` Cuckoo Agent; optional `8888` Fiddler Proxy) and resolves connecting local PIDs via `GetExtendedTcpTable`. |
-| 6 | **Sysmon-First Attribution** | Uses Sysinternals Sysmon (`Event ID 10` ProcessAccess, `11`/`23`/`26` file events, `8` CreateRemoteThread) with a lightweight policy (`scripts/sysmon-vaccination-config.xml`) installed automatically by `install.ps1` (preserving existing Sysmon configs unless `-UpdateSysmonConfig` is passed). Optional ETW fallback included. |
-| 7 | **Interactive Toast Actions** | Every native Windows Toast alert includes icon action buttons: **Suspend** (`NtSuspendProcess` + full `MiniDumpWriteDump` memory dump), **Terminate** (with critical Windows process guardrails), **VT** (opens VirusTotal SHA-256 lookup + forensic Process Investigation window with Authenticode, process tree, RWX/unbacked memory scan, loaded modules, and active TCP connections), **Isolate Net** (reversible emergency Windows Firewall block), **Restore Decoy**, **Shadows**, and **Don't Show** (persistent suppression rules). |
-| 8 | **Gaming / Anti-Cheat Pause Mode** | Right-click the tray shield icon to pause decoy processes for **1 Hour** or **Indefinitely** (so anti-cheat engines like Vanguard, EAC, or BattlEye run unhindered) while keeping ransomware honey-files active. |
-| 9 | **Opt-In CIS Keyboard Vaccine** | Optional helper script (`scripts/Manage-CisKeyboardVaccine.ps1`) to inspect, enable, or remove CIS keyboard layouts (`ru-RU`, `uk-UA`, `be-BY`, `kk-KZ`)—never modified automatically. |
+| 1 | **Deep Process Impersonation & AV/Sandbox Catalog** | Copies `GoatExe.exe` into realistic subdirectories inside `%ProgramData%\VaccinationService\Binaries\` (e.g., `Wireshark\Wireshark.exe`, `Sysinternals\Procmon.exe`, `VirtualBox\VBoxTray.exe`, `EDR\CSFalconService.exe`, `AV\avp.exe`), stamps authentic `RT_VERSION` metadata + distinct 32×32 PE icons, and launches stealth top-level Win32 windows in the active user session. Ships with 30+ high-impact RE, VM/sandbox, and AV/EDR decoys enabled by default plus a pre-populated catalog of 700+ additional sandbox and AV/EDR process profiles toggleable in `vaccines.json`. |
+| 2 | **Emulator & Sandbox Decoy Files / Directories** | Deploys and monitors classic AV emulator and sandbox sentinel files (`C:\INTERNAL\__empty`, `C:\aaa_TouchMeNot_.txt`, `C:\Micr\mirc.ini`, `C:\Micr\script.ini`, `C:\cuckoo\agent.py`, `C:\a\foobar.*`, etc.) and hypervisor/RE tool folders (only created if absent; cleanly removed on shutdown if unmodified/empty). |
+| 3 | **Benign Registry Decoys** | Creates commonly checked VM software keys (`Oracle\VirtualBox Guest Additions`, `VMware, Inc.\VMware Tools`, `SOFTWARE\Wine`) only if absent and cleanly rolls back only keys it created. Strictly blocks hardware/driver paths (`Disk\Enum`, `HARDWARE\DESCRIPTION`, `ACPI`, `SAM`, `SECURITY`). |
+| 4 | **Decoy Mutexes & Tripwire Pipes** | Holds zero-cost mutexes (`Global\ProcmonExternalLoggerMutex`, `Global\VBoxTrayIPC`, `Global\Sandboxie_SingleInstanceMutex_Control`) and listens on tripwire Named Pipes (`\\.\pipe\cuckoo`, `\\.\pipe\VBoxMiniRdDN`) with exact caller PID lookup via `GetNamedPipeClientProcessId`. |
+| 5 | **Ransomware Honey-Files** | Places hidden canary documents (`!_00_canary_budget.docx`, `!_00_canary_statement.pdf`, `!_00_canary_ledger.xlsx`) with valid PDF/ZIP headers into Documents folders, monitored via `FileSystemWatcher` + periodic SHA-256 verification + optional NTFS Audit SACL (Event ID `4663`). Modified honey-files are preserved on shutdown for forensics. |
+| 6 | **Loopback Dummy Ports** | Binds strictly on `127.0.0.1` (default port `2042` Cuckoo Agent; optional `8888` Fiddler Proxy) and resolves connecting local PIDs via `GetExtendedTcpTable`. |
+| 7 | **Sysmon-First Attribution** | Uses Sysinternals Sysmon (`Event ID 10` ProcessAccess, `11`/`23`/`26` file events, `8` CreateRemoteThread) with a lightweight policy (`scripts/sysmon-vaccination-config.xml`) installed automatically by `install.ps1` (preserving existing Sysmon configs unless `-UpdateSysmonConfig` is passed). Optional ETW fallback included. |
+| 8 | **Interactive Toast Actions** | Every native Windows Toast alert includes icon action buttons: **Suspend** (`NtSuspendProcess` + full `MiniDumpWriteDump` memory dump), **Terminate** (with critical Windows process guardrails), **VT** (opens VirusTotal SHA-256 lookup + forensic Process Investigation window with Authenticode, process tree, RWX/unbacked memory scan, loaded modules, and active TCP connections), **Isolate Net** (reversible emergency Windows Firewall block), **Restore Decoy**, **Shadows**, and **Don't Show** (persistent suppression rules). |
+| 9 | **Gaming / Anti-Cheat Pause Mode** | Right-click the tray shield icon to pause decoy processes for **1 Hour** or **Indefinitely** (so anti-cheat engines like Vanguard, EAC, or BattlEye run unhindered) while keeping ransomware honey-files active. |
+| 10 | **Russian / CIS Keyboard Layout Vaccine** | Automatically adds the Russian (`ru-RU`, LANGID `0x0419`) keyboard layout during installation (preserving your existing primary input language) to deter malware that checks `GetKeyboardLayoutList()`. Pass `-SkipRussianKeyboard` to opt out, or manage CIS layouts anytime via `Manage-CisKeyboardVaccine.ps1`. |
 
 ---
 
@@ -124,6 +142,7 @@ bin\
 ├── Chupacabra.exe
 ├── Chupacabra.exe.config
 ├── sysmon-vaccination-config.xml
+├── Manage-CisKeyboardVaccine.ps1
 ├── install.ps1
 └── uninstall.ps1
 ```
@@ -136,10 +155,11 @@ Copy the `bin\` folder (via USB, SMB share, ZIP, etc.) onto the target Windows h
 ```
 
 What `install.ps1` does automatically:
-1. Creates `%ProgramFiles%\VaccinationService` and copies all binaries, dependencies, Sysmon policy, and `uninstall.ps1`.
+1. Creates `%ProgramFiles%\VaccinationService` and copies all binaries, dependencies, Sysmon policy, `Manage-CisKeyboardVaccine.ps1`, and `uninstall.ps1`.
 2. Installs Sysinternals Sysmon64 with the lightweight `sysmon-vaccination-config.xml` if Sysmon is not already present (skip with `-SkipSysmonInstall`, or update an existing Sysmon config with `-UpdateSysmonConfig`).
-3. Registers and starts the `VaccinationService` Windows Service pointing to `"%ProgramFiles%\VaccinationService\VaccinationService.exe"` (Automatic startup, LocalSystem, automatic restart recovery).
-4. Configures user autostart (`-SkipNotifierAutostart` to opt out) and launches `VaccinationNotifier.exe` in the system tray.
+3. Enables the Russian (`ru-RU`) keyboard layout vaccine while preserving your primary input language (skip with `-SkipRussianKeyboard`).
+4. Registers and starts the `VaccinationService` Windows Service pointing to `"%ProgramFiles%\VaccinationService\VaccinationService.exe"` (Automatic startup, LocalSystem, automatic restart recovery).
+5. Configures user autostart (`-SkipNotifierAutostart` to opt out) and launches `VaccinationNotifier.exe` in the system tray.
 
 ### Step 3 — Uninstall Everything Cleanly
 From an **elevated (Administrator) PowerShell prompt** (either in the copied `bin\` folder or directly in `%ProgramFiles%\VaccinationService`):
@@ -149,8 +169,9 @@ From an **elevated (Administrator) PowerShell prompt** (either in the copied `bi
 # and deletes all binaries from %ProgramFiles%\VaccinationService
 .\uninstall.ps1
 
-# Also remove config, logs, dumps (%ProgramData%), and suppression rules (%LocalAppData%)
-.\uninstall.ps1 -RemoveData
+# Also remove config, logs, dumps (%ProgramData%), user rules (%LocalAppData%),
+# and optionally remove the Russian (ru-RU) keyboard layout
+.\uninstall.ps1 -RemoveData -RemoveRussianKeyboard
 ```
 
 ---

@@ -1,14 +1,19 @@
-<#
+﻿<#
 .SYNOPSIS
-    Builds VaccinationService.sln and creates a portable deployment bundle in the root 'bin' folder.
+    Builds VaccinationService.sln cleanly (stripping PDB paths and forensic build artifacts)
+    and stages a portable release bundle in the root 'bin' folder.
 .DESCRIPTION
-    Locates MSBuild, compiles all projects in VaccinationService.sln, and stages the runtime
-    binaries, dependencies, Sysmon config, install.ps1, and uninstall.ps1 into .\bin so the
-    folder can be copied directly to any target Windows host for installation.
+    Locates MSBuild, performs a deterministic release build with DebugType=none, DebugSymbols=false,
+    and PathMap remapping so no local PDB paths, source paths, usernames, or real build timestamps
+    are embedded in the compiled PE binaries. Stages all runtime binaries, dependencies, Sysmon
+    config, keyboard helper, install.ps1, and uninstall.ps1 into .\bin, audits every staged binary
+    for forensic/debug leaks, and prints SHA-256 checksums for GitHub Releases.
 .EXAMPLE
     .\compile.ps1
 .EXAMPLE
-    .\compile.ps1 -Configuration Release -Clean -RunTests
+    .\compile.ps1 -RunTests
+.EXAMPLE
+    .\compile.ps1 -Configuration Debug -IncludeDebugSymbols
 #>
 [CmdletBinding()]
 param(
@@ -19,7 +24,9 @@ param(
 
     [switch]$Clean,
 
-    [switch]$RunTests
+    [switch]$RunTests,
+
+    [switch]$IncludeDebugSymbols
 )
 
 $ErrorActionPreference = "Stop"
@@ -66,6 +73,77 @@ function Find-MsBuild {
     throw "Could not locate MSBuild.exe. Install Visual Studio or Visual Studio Build Tools with the .NET Framework 4.8 targeting pack."
 }
 
+function Test-PeBinaryHygiene {
+    param(
+        [string]$BinaryPath,
+        [string]$RepoRootPath
+    )
+
+    $findings = New-Object System.Collections.Generic.List[string]
+    $bytes = [IO.File]::ReadAllBytes($BinaryPath)
+    $ascii = [Text.Encoding]::ASCII.GetString($bytes)
+    $utf16 = [Text.Encoding]::Unicode.GetString($bytes)
+
+    # 1. Check PE Debug Directory for CodeView (Type 2 / RSDS) or PDB checksum entries
+    if ($bytes.Length -gt 0x40 -and $bytes[0] -eq 0x4D -and $bytes[1] -eq 0x5A) {
+        $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+        if ($peOffset -gt 0 -and ($peOffset + 0x98) -lt $bytes.Length) {
+            $optMagic = [BitConverter]::ToUInt16($bytes, $peOffset + 24)
+            # DataDirectory starts at +96 (PE32) or +112 (PE32+) from OptionalHeader; Debug dir is entry #6 (+48)
+            $debugDirRvaOffset = if ($optMagic -eq 0x20B) { $peOffset + 24 + 112 + 48 } else { $peOffset + 24 + 96 + 48 }
+            if (($debugDirRvaOffset + 8) -le $bytes.Length) {
+                $debugRva = [BitConverter]::ToUInt32($bytes, $debugDirRvaOffset)
+                $debugSize = [BitConverter]::ToUInt32($bytes, $debugDirRvaOffset + 4)
+                if ($debugRva -ne 0 -and $debugSize -ne 0) {
+                    # Verify no RSDS signature exists anywhere in the binary
+                    if ($ascii.Contains("RSDS")) {
+                        $findings.Add("Embedded CodeView RSDS debug record found")
+                    }
+                }
+            }
+        }
+    }
+
+    # 2. Check for any local .pdb path strings (ASCII or UTF-16LE), ignoring intentional decoy sentinel paths
+    $knownDecoyPdbs = @("C:\Symbols\aagmmc.pdb")
+    foreach ($m in [regex]::Matches($ascii, '[A-Za-z]:\\[ -~]+?\.pdb', [Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+        if ($knownDecoyPdbs -notcontains $m.Value) {
+            $findings.Add("Embedded ASCII PDB path: $($m.Value)")
+        }
+    }
+    foreach ($m in [regex]::Matches($utf16, '[A-Za-z]:\\[ -~]+?\.pdb', [Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+        if ($knownDecoyPdbs -notcontains $m.Value) {
+            $findings.Add("Embedded UTF-16 PDB path: $($m.Value)")
+        }
+    }
+
+    # 3. Check for local repo path leak
+    $normRepo = $RepoRootPath.TrimEnd('\')
+    if ($ascii.IndexOf($normRepo, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+        $utf16.IndexOf($normRepo, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        $findings.Add("Embedded local repository path '$normRepo'")
+    }
+
+    # 4. Check for local user profile path leak (e.g. C:\Users\<username>)
+    if ($env:USERPROFILE) {
+        $userProf = $env:USERPROFILE.TrimEnd('\')
+        if ($ascii.IndexOf($userProf, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+            $utf16.IndexOf($userProf, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            $findings.Add("Embedded local user profile path '$userProf'")
+        }
+    }
+
+    # 5. Check for machine hostname leak in path/debug context (if hostname >= 5 chars)
+    if ($env:COMPUTERNAME -and $env:COMPUTERNAME.Length -ge 5) {
+        if ($ascii.IndexOf("\\$($env:COMPUTERNAME)\\", [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+            $utf16.IndexOf("\\$($env:COMPUTERNAME)\\", [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            $findings.Add("Embedded local hostname '$($env:COMPUTERNAME)'")
+        }
+    }
+
+    return $findings
+}
+
 $repoRoot = $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($OutputDir)) {
     $OutputDir = Join-Path $repoRoot "bin"
@@ -76,15 +154,35 @@ if (-not (Test-Path $solutionPath)) {
     throw "Solution file not found at '$solutionPath'."
 }
 
+$stripArtifacts = (-not $IncludeDebugSymbols) -and ($Configuration -eq "Release")
 $msbuild = Find-MsBuild
-$target = if ($Clean) { "Rebuild" } else { "Build" }
+# Always Rebuild when stripping release artifacts so no stale PDB-bearing obj/bin files are reused
+$target = if ($Clean -or $stripArtifacts) { "Rebuild" } else { "Build" }
+
+$msbuildArgs = @(
+    $solutionPath,
+    "/t:$target",
+    "/p:Configuration=$Configuration",
+    "/v:minimal"
+)
+
+if ($stripArtifacts) {
+    $msbuildArgs += @(
+        "/p:DebugType=none",
+        "/p:DebugSymbols=false",
+        "/p:Deterministic=true",
+        "/p:PathMap=$repoRoot=.",
+        "/p:ProduceReferenceAssembly=false"
+    )
+}
 
 Write-Host "=== Compiling VaccinationService ($Configuration) ===" -ForegroundColor Cyan
-Write-Host "  MSBuild:  $msbuild"
-Write-Host "  Solution: $solutionPath"
-Write-Host "  Target:   $target"
+Write-Host "  MSBuild:        $msbuild"
+Write-Host "  Solution:       $solutionPath"
+Write-Host "  Target:         $target"
+Write-Host "  Strip PDBs:     $stripArtifacts (DebugType=none, Deterministic=true, PathMap active)"
 
-& $msbuild $solutionPath "/t:$target" "/p:Configuration=$Configuration" "/v:minimal"
+& $msbuild @msbuildArgs
 if ($LASTEXITCODE -ne 0) {
     throw "MSBuild failed with exit code $LASTEXITCODE."
 }
@@ -116,6 +214,7 @@ $requiredFiles = @(
     (Join-Path $chupacabraBin "Chupacabra.exe"),
     (Join-Path $chupacabraBin "Chupacabra.exe.config"),
     (Join-Path $repoRoot "scripts\sysmon-vaccination-config.xml"),
+    (Join-Path $repoRoot "scripts\Manage-CisKeyboardVaccine.ps1"),
     (Join-Path $repoRoot "install.ps1"),
     (Join-Path $repoRoot "uninstall.ps1")
 )
@@ -135,7 +234,36 @@ if (Test-Path $OutputDir) {
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 
 foreach ($file in $requiredFiles) {
-    Copy-Item -Path $file -Destination $OutputDir -Force
+    $destPath = Join-Path $OutputDir (Split-Path -Leaf $file)
+    Copy-Item -Path $file -Destination $destPath -Force
+    # Remove any Zone.Identifier alternate data streams
+    Unblock-File -Path $destPath -ErrorAction SilentlyContinue
+}
+
+# Verify zero .pdb files and audit every staged PE binary for forensic / debug artifacts
+if ($stripArtifacts) {
+    Write-Host "`n=== Auditing Release Binaries for PDB / Forensic Artifacts ===" -ForegroundColor Cyan
+
+    $strayPdbs = Get-ChildItem -Path $OutputDir -Filter "*.pdb" -Recurse -ErrorAction SilentlyContinue
+    if ($strayPdbs) {
+        throw "Found unexpected .pdb file(s) in '$OutputDir': $($strayPdbs.FullName -join ', ')"
+    }
+
+    $auditFailed = $false
+    foreach ($binFile in (Get-ChildItem -Path (Join-Path $OutputDir "*") -Include *.exe, *.dll -File | Sort-Object Name)) {
+        $issues = Test-PeBinaryHygiene -BinaryPath $binFile.FullName -RepoRootPath $repoRoot
+        if ($issues.Count -gt 0) {
+            Write-Host "  [FAIL] $($binFile.Name): $($issues -join '; ')" -ForegroundColor Red
+            $auditFailed = $true
+        }
+        else {
+            Write-Host "  [PASS] $($binFile.Name) — no PDB paths, RSDS records, or local path leaks" -ForegroundColor Green
+        }
+    }
+
+    if ($auditFailed) {
+        throw "Release binary hygiene audit failed. See errors above."
+    }
 }
 
 $staged = Get-ChildItem -Path $OutputDir -File | Sort-Object Name
@@ -145,6 +273,12 @@ foreach ($item in $staged) {
     Write-Host ("  - {0,-34} {1,8} KB" -f $item.Name, $kb)
 }
 
-Write-Host "`nReady to deploy!" -ForegroundColor Green
-Write-Host "  Copy the entire '$OutputDir' folder to any Windows 10/11 host and run (as Administrator):"
+Write-Host "`nSHA-256 Checksums (for GitHub Release notes):" -ForegroundColor Cyan
+foreach ($item in $staged) {
+    $hash = (Get-FileHash -Path $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    Write-Host ("  {0}  {1}" -f $hash, $item.Name)
+}
+
+Write-Host "`nReady for GitHub Release / Deployment!" -ForegroundColor Green
+Write-Host "  Zip or copy '$OutputDir' to any Windows 10/11 host and run (as Administrator):"
 Write-Host "    .\install.ps1"
