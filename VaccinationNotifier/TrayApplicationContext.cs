@@ -471,7 +471,7 @@ namespace VaccinationNotifier
                 },
                 new ToastActionButton
                 {
-                    Content = "VT",
+                    Content = "Inspect",
                     Arguments = EncodeToastArgs("info", eventType, actorPid, actorName, actorPath, targetName),
                     ImageUri = _actionIcons?.InfoUri
                 },

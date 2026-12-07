@@ -146,7 +146,7 @@ function Test-PeBinaryHygiene {
 
 $repoRoot = $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($OutputDir)) {
-    $OutputDir = Join-Path $repoRoot "bin2"
+    $OutputDir = Join-Path $repoRoot "bin"
 }
 $solutionPath = Join-Path $repoRoot "VaccinationService.sln"
 
