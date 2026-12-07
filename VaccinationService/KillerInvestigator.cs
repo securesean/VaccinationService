@@ -5,6 +5,7 @@ using System.Diagnostics.Eventing.Reader;
 using System.IO;
 using System.Threading;
 using System.Xml.Linq;
+using VaccinationCommon;
 
 namespace VaccinationService
 {

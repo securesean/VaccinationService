@@ -19,6 +19,7 @@ namespace VaccinationService
         RunConsole,
         Install,
         Uninstall,
+        Scan,
         Help
     }
 
@@ -178,6 +179,15 @@ namespace VaccinationService
             }
 
             if (help) return ServiceCliAction.Help;
+
+            var scanOpts = ScanCliOptions.Parse(args);
+            if (scanOpts.IsScanRequested)
+            {
+                if (install || uninstall)
+                    throw new ArgumentException("Cannot combine --scan options with -Install or -Uninstall.");
+                return ServiceCliAction.Scan;
+            }
+
             if (install) return ServiceCliAction.Install;
             if (uninstall) return ServiceCliAction.Uninstall;
             if (console) return ServiceCliAction.RunConsole;

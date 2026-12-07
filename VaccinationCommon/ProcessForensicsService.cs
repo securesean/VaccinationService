@@ -7,13 +7,13 @@ using System.Linq;
 using System.Management;
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Runtime.Serialization.Json;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
 using System.Text;
-using VaccinationCommon;
 
-namespace VaccinationService
+namespace VaccinationCommon
 {
     /// <summary>
     /// Runs inside LocalSystem VaccinationService to perform privileged response & forensic
@@ -115,6 +115,15 @@ namespace VaccinationService
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern UIntPtr VirtualQueryEx(IntPtr hProcess, IntPtr lpAddress, out MEMORY_BASIC_INFORMATION lpBuffer, UIntPtr dwLength);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool ReadProcessMemory(
+            IntPtr hProcess,
+            IntPtr lpBaseAddress,
+            [Out] byte[] lpBuffer,
+            int dwSize,
+            out IntPtr lpNumberOfBytesRead);
 
         [DllImport("advapi32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -477,10 +486,12 @@ namespace VaccinationService
                 // Process tree (ancestors + target + direct children)
                 BuildProcessTree(pid, snapshot, info);
 
-                // Memory anomaly / injection scan (RWX / unbacked private executable memory)
+                // Memory anomaly / injection scan (RWX / unbacked private executable memory),
+                // pe-sieve style hook scan, and active TCP connections
                 if (info.IsStillRunning)
                 {
                     ScanMemoryForInjectionAnomalies(pid, info);
+                    ProcessHookScanner.ScanProcessHooks(pid, info);
                     PopulateTcpConnections(pid, info);
                 }
             }
@@ -495,6 +506,187 @@ namespace VaccinationService
             ComputeRiskIndicators(info);
 
             return info;
+        }
+
+        /// <summary>
+        /// Performs static forensic inspection on an arbitrary PE file on disk (SHA-256,
+        /// Authenticode digital signature, PE header anomalies, PDB path, section table, strings).
+        /// </summary>
+        public static ProcessForensicInfo InspectFile(string filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath))
+                throw new ArgumentException("Target file path cannot be empty.", nameof(filePath));
+
+            string fullPath = Path.GetFullPath(filePath.Trim().Trim('"'));
+            if (!File.Exists(fullPath))
+                throw new FileNotFoundException($"Target file was not found: '{fullPath}'", fullPath);
+
+            var info = InspectProcess(0, fullPath);
+            if (info.PeSections == null || info.PeSections.Count == 0)
+            {
+                if (string.IsNullOrWhiteSpace(info.ErrorMessage))
+                    info.ErrorMessage = "Target file does not appear to be a valid PE32/PE32+ image.";
+            }
+            return info;
+        }
+
+        /// <summary>
+        /// Serializes a ProcessForensicInfo report to formatted JSON for CLI/automation consumption.
+        /// </summary>
+        public static string SerializeToJson(ProcessForensicInfo info)
+        {
+            var serializer = new DataContractJsonSerializer(typeof(ProcessForensicInfo));
+            using (var ms = new MemoryStream())
+            {
+                serializer.WriteObject(ms, info ?? new ProcessForensicInfo());
+                return Encoding.UTF8.GetString(ms.ToArray());
+            }
+        }
+
+        /// <summary>
+        /// Formats a comprehensive human-readable forensic triage report for console output or clipboard export.
+        /// </summary>
+        public static string FormatConsoleReport(ProcessForensicInfo info)
+        {
+            if (info == null) return "";
+
+            var sb = new StringBuilder();
+            bool isFileOnly = info.Pid <= 0;
+
+            sb.AppendLine("=== VaccinationService Forensic Investigation Report ===");
+            sb.AppendLine();
+            sb.AppendLine("--- Analyst Indicators ---");
+            if (info.RiskIndicators != null && info.RiskIndicators.Count > 0)
+            {
+                foreach (var r in info.RiskIndicators)
+                    sb.AppendLine("  * " + r);
+            }
+            else
+            {
+                sb.AppendLine("  (none)");
+            }
+
+            sb.AppendLine();
+            sb.AppendLine(isFileOnly ? "--- Target File Overview ---" : "--- Process Overview ---");
+            if (isFileOnly)
+            {
+                sb.AppendLine($"Target File:         {info.ProcessName ?? "(unknown)"}");
+                sb.AppendLine($"Full Path:           {info.ImagePath ?? "(unavailable)"}");
+                sb.AppendLine("Scan Mode:           Static PE File Scan (on disk)");
+            }
+            else
+            {
+                sb.AppendLine($"Process Name:        {info.ProcessName ?? "(unknown)"}");
+                sb.AppendLine($"PID / Parent PID:    {info.Pid} / {info.ParentPid}");
+                sb.AppendLine($"Still Running:       {info.IsStillRunning}");
+                sb.AppendLine($"Session ID:          {info.SessionId}");
+                sb.AppendLine($"Start Time (UTC):    {info.StartTimeUtc ?? "(unavailable)"}");
+                sb.AppendLine($"User / Owner:        {info.UserName ?? "(unavailable)"}");
+                sb.AppendLine($"Integrity Level:     {info.IntegrityLevel ?? "(unavailable)"}");
+                sb.AppendLine($"Image Path:          {info.ImagePath ?? "(unavailable)"}");
+                sb.AppendLine($"Command Line:        {info.CommandLine ?? "(unavailable)"}");
+            }
+
+            sb.AppendLine();
+            sb.AppendLine("--- File & Signature Intelligence ---");
+            sb.AppendLine($"SHA-256:             {info.Sha256 ?? "(unavailable)"}");
+            sb.AppendLine($"VirusTotal URL:      {(string.IsNullOrWhiteSpace(info.Sha256) ? "(n/a)" : "https://www.virustotal.com/gui/file/" + info.Sha256)}");
+            sb.AppendLine($"File Size:           {info.FileSizeBytes:N0} bytes");
+            sb.AppendLine($"Authenticode Status: {info.AuthenticodeStatus ?? "(unavailable)"}");
+            sb.AppendLine($"Signer Subject:      {info.SignerSubject ?? "(none)"}");
+            sb.AppendLine($"PDB Path:            {(string.IsNullOrWhiteSpace(info.PdbPath) ? "(none)" : info.PdbPath)}");
+            if (!string.IsNullOrWhiteSpace(info.PeArchitecture))
+                sb.AppendLine($"PE Architecture:     {info.PeArchitecture}");
+            if (!string.IsNullOrWhiteSpace(info.PeCompileTimestampUtc))
+                sb.AppendLine($"PE Compile Time:     {info.PeCompileTimestampUtc}");
+            sb.AppendLine($"Company Name:        {info.CompanyName ?? ""}");
+            sb.AppendLine($"File Description:    {info.FileDescription ?? ""}");
+            sb.AppendLine($"File Version:        {info.FileVersion ?? ""}");
+
+            if (info.PeSections != null && info.PeSections.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine($"--- PE Section Table ({info.PeSections.Count}) ---");
+                sb.AppendLine($"{"Name",-10} {"VirtualAddr",-12} {"VirtualSize",12} {"RawSize",12} {"Entropy",8} {"Perms",-6}");
+                foreach (var sec in info.PeSections)
+                {
+                    sb.AppendLine($"{(sec.Name ?? ""),-10} 0x{sec.VirtualAddress,-10:X8} {sec.VirtualSize,12:N0} {sec.RawSize,12:N0} {sec.Entropy,8:F2} {(sec.Permissions ?? ""),-6}");
+                }
+            }
+
+            if (info.HookScanExecuted || (info.DetectedHooks != null && info.DetectedHooks.Count > 0))
+            {
+                int hookCount = info.DetectedHooks?.Count ?? 0;
+                sb.AppendLine();
+                sb.AppendLine($"--- Hook Detection (pe-sieve style) — {hookCount} finding(s) across {info.HookScanModuleCount} module(s) ---");
+                if (hookCount == 0)
+                {
+                    sb.AppendLine("  No inline function hooks, AMSI/ETW patches, IAT hooks, or PE header stomping detected.");
+                }
+                else
+                {
+                    foreach (var h in info.DetectedHooks)
+                    {
+                        sb.AppendLine($"  [{h.HookType}] {h.ModuleName}!{h.FunctionName} @ {h.AddressHex}");
+                        if (!string.IsNullOrWhiteSpace(h.Details))
+                            sb.AppendLine($"      Details: {h.Details}");
+                        if (!string.IsNullOrWhiteSpace(h.OriginalBytesHex) || !string.IsNullOrWhiteSpace(h.PatchedBytesHex))
+                            sb.AppendLine($"      Disk:    {h.OriginalBytesHex}  |  Memory: {h.PatchedBytesHex}");
+                    }
+                }
+            }
+
+            if (info.ProcessTree != null && info.ProcessTree.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine($"--- Process Tree ({info.ProcessTree.Count}) ---");
+                foreach (var n in info.ProcessTree)
+                {
+                    sb.AppendLine($"  {new string(' ', n.Depth * 2)}{n.ProcessName} (PID {n.Pid}){(n.IsTarget ? " [TARGET]" : "")} {n.ImagePath}");
+                }
+            }
+
+            if (info.MemoryAnomalies != null && info.MemoryAnomalies.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine($"--- Memory / Injection Scan ({info.MemoryAnomalies.Count}) ---");
+                foreach (var m in info.MemoryAnomalies)
+                {
+                    sb.AppendLine($"  {m.BaseAddressHex} ({m.RegionSize:N0} B) {m.MemoryType} {m.Protection} - {m.Reason}");
+                    if (!string.IsNullOrWhiteSpace(m.StartingBytesHex))
+                        sb.AppendLine($"      Start Hex: {PeForensicAnalyzer.FormatSingleLineHexPreview(m.StartingBytesHex, 16)}");
+                }
+            }
+
+            if (info.Modules != null && info.Modules.Count > 0)
+            {
+                int nonWin = info.Modules.Count(m => m.IsOutsideWindowsDir);
+                int unsignedNonWin = info.Modules.Count(m => m.IsOutsideWindowsDir && string.IsNullOrEmpty(m.Signer));
+                sb.AppendLine();
+                sb.AppendLine($"--- Loaded Modules ({info.Modules.Count} total, {nonWin} non-Windows, {unsignedNonWin} unsigned non-Windows) ---");
+                foreach (var mod in info.Modules.Where(m => m.IsOutsideWindowsDir).Take(25))
+                {
+                    sb.AppendLine($"  {mod.ModuleName,-26} {mod.BaseAddressHex,-14} {(string.IsNullOrEmpty(mod.Signer) ? "(Unsigned)" : mod.Signer)}");
+                }
+            }
+
+            if (info.NetworkConnections != null && info.NetworkConnections.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine($"--- Active TCP Connections ({info.NetworkConnections.Count}) ---");
+                foreach (var c in info.NetworkConnections)
+                {
+                    sb.AppendLine($"  {c.LocalEndpoint,-24} -> {c.RemoteEndpoint,-24} {c.State}");
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(info.ErrorMessage))
+            {
+                sb.AppendLine();
+                sb.AppendLine($"Notes: {info.ErrorMessage}");
+            }
+
+            return sb.ToString();
         }
 
         private static Dictionary<int, PROCESSENTRY32W> CaptureProcessSnapshot()
@@ -671,35 +863,56 @@ namespace VaccinationService
 
                         if (mbi.Type == MEM_PRIVATE && isRwx)
                         {
+                            CaptureMemoryPreview(hProc, mbi.BaseAddress, regionSize, out string startHex, out string hint);
+                            string reason = "RWX private memory — classic shellcode / reflective DLL / JIT indicator";
+                            if (!string.IsNullOrEmpty(hint))
+                                reason = $"[{hint}] " + reason;
+
                             info.MemoryAnomalies.Add(new MemoryAnomalyInfo
                             {
                                 BaseAddressHex = "0x" + mbi.BaseAddress.ToInt64().ToString("X"),
                                 RegionSize = regionSize,
                                 MemoryType = "MEM_PRIVATE",
                                 Protection = "PAGE_EXECUTE_READWRITE (RWX)",
-                                Reason = "RWX private memory — classic shellcode / reflective DLL / JIT indicator"
+                                Reason = reason,
+                                StartingBytesHex = startHex,
+                                DetectedContentHint = hint
                             });
                         }
                         else if (mbi.Type == MEM_PRIVATE && isExec)
                         {
+                            CaptureMemoryPreview(hProc, mbi.BaseAddress, regionSize, out string startHex, out string hint);
+                            string reason = "Unbacked executable private memory (not backed by an on-disk image)";
+                            if (!string.IsNullOrEmpty(hint))
+                                reason = $"[{hint}] " + reason;
+
                             info.MemoryAnomalies.Add(new MemoryAnomalyInfo
                             {
                                 BaseAddressHex = "0x" + mbi.BaseAddress.ToInt64().ToString("X"),
                                 RegionSize = regionSize,
                                 MemoryType = "MEM_PRIVATE",
                                 Protection = FormatProtection(baseProt),
-                                Reason = "Unbacked executable private memory (not backed by an on-disk image)"
+                                Reason = reason,
+                                StartingBytesHex = startHex,
+                                DetectedContentHint = hint
                             });
                         }
                         else if (mbi.Type == MEM_IMAGE && isRwx)
                         {
+                            CaptureMemoryPreview(hProc, mbi.BaseAddress, regionSize, out string startHex, out string hint);
+                            string reason = "Writable + executable image section (possible hollowing / inline hook)";
+                            if (!string.IsNullOrEmpty(hint))
+                                reason = $"[{hint}] " + reason;
+
                             info.MemoryAnomalies.Add(new MemoryAnomalyInfo
                             {
                                 BaseAddressHex = "0x" + mbi.BaseAddress.ToInt64().ToString("X"),
                                 RegionSize = regionSize,
                                 MemoryType = "MEM_IMAGE",
                                 Protection = "PAGE_EXECUTE_READWRITE (RWX)",
-                                Reason = "Writable + executable image section (possible hollowing / inline hook)"
+                                Reason = reason,
+                                StartingBytesHex = startHex,
+                                DetectedContentHint = hint
                             });
                         }
                     }
@@ -713,6 +926,46 @@ namespace VaccinationService
             finally
             {
                 CloseHandle(hProc);
+            }
+        }
+
+        private static void CaptureMemoryPreview(
+            IntPtr hProc,
+            IntPtr baseAddress,
+            long regionSize,
+            out string startingBytesHex,
+            out string contentHint)
+        {
+            startingBytesHex = null;
+            contentHint = null;
+            if (regionSize <= 0) return;
+
+            try
+            {
+                int probeSize = (int)Math.Min(4096L, regionSize);
+                var buf = new byte[probeSize];
+                IntPtr bytesRead = IntPtr.Zero;
+                bool ok = ReadProcessMemory(hProc, baseAddress, buf, probeSize, out bytesRead) && bytesRead.ToInt64() > 0;
+
+                if (!ok && probeSize > 256)
+                {
+                    probeSize = (int)Math.Min(256L, regionSize);
+                    buf = new byte[probeSize];
+                    ok = ReadProcessMemory(hProc, baseAddress, buf, probeSize, out bytesRead) && bytesRead.ToInt64() > 0;
+                }
+
+                if (!ok) return;
+
+                int validLen = (int)Math.Min(buf.Length, bytesRead.ToInt64());
+                if (validLen <= 0) return;
+
+                int previewLen = Math.Min(256, validLen);
+                startingBytesHex = PeForensicAnalyzer.BytesToCompactHex(buf, previewLen);
+                contentHint = PeForensicAnalyzer.ClassifyMemoryBytes(buf, validLen);
+            }
+            catch
+            {
+                // Best-effort memory preview
             }
         }
 
@@ -775,6 +1028,21 @@ namespace VaccinationService
                 info.FileVersion = fvi.FileVersion;
 
                 VerifyAuthenticode(filePath, info);
+
+                // PE header forensic analysis (PDB path, compile timestamp, virtual vs physical sizes, RWX sections, entropy)
+                var pe = PeForensicAnalyzer.AnalyzeFile(filePath);
+                if (pe.IsValidPe)
+                {
+                    info.PdbPath = pe.PdbPath;
+                    info.PeArchitecture = pe.Architecture;
+                    info.PeCompileTimestampUtc = pe.CompileTimestampUtc;
+                    info.PeHasReproDebug = pe.HasReproDebug;
+                    info.PeSections = pe.Sections;
+                    info.PeHeaderAnomalies = pe.Anomalies;
+                }
+
+                // Bounded fallback string sample (in case the user-session notifier cannot read the PE path directly)
+                info.FallbackStrings = PeForensicAnalyzer.ExtractStringsFromFile(filePath, minLength: 4, maxStrings: 1500, maxReadBytes: 4 * 1024 * 1024);
             }
             catch (Exception ex)
             {
@@ -853,6 +1121,45 @@ namespace VaccinationService
                 !info.AuthenticodeStatus.StartsWith("Valid", StringComparison.OrdinalIgnoreCase))
             {
                 info.RiskIndicators.Add($"[HIGH] Executable is {info.AuthenticodeStatus}");
+            }
+
+            // PE Header suspicious trait indicators (timestamp, virtual vs raw size, RWX sections, packer names, entropy, etc.)
+            if (info.PeHeaderAnomalies != null && info.PeHeaderAnomalies.Count > 0)
+            {
+                foreach (string peAnomaly in info.PeHeaderAnomalies)
+                {
+                    if (!string.IsNullOrWhiteSpace(peAnomaly))
+                        info.RiskIndicators.Add(peAnomaly);
+                }
+            }
+
+            // In-memory Hook / Code Patch detection indicator (pe-sieve style)
+            if (info.DetectedHooks != null && info.DetectedHooks.Count > 0)
+            {
+                var sampleNames = info.DetectedHooks
+                    .Take(3)
+                    .Select(h => $"{h.HookType} in {h.ModuleName}!{h.FunctionName}")
+                    .ToList();
+                string suffix = info.DetectedHooks.Count > 3 ? $" (+{info.DetectedHooks.Count - 3} more)" : "";
+                info.RiskIndicators.Add(
+                    $"[HIGH] {info.DetectedHooks.Count} in-memory hook(s) / patch(es) detected (pe-sieve scan): {string.Join("; ", sampleNames)}{suffix}");
+            }
+            else if (info.HookScanExecuted)
+            {
+                info.RiskIndicators.Add(
+                    $"[INFO] Hook scan (pe-sieve style): 0 inline/IAT hooks detected across {info.HookScanModuleCount} module(s)");
+            }
+
+            int injectedPeRegions = info.MemoryAnomalies.Count(m =>
+                m.MemoryType == "MEM_PRIVATE" &&
+                !string.IsNullOrEmpty(m.DetectedContentHint) &&
+                (m.DetectedContentHint.IndexOf("PE Image", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 m.DetectedContentHint.IndexOf("MZ Header", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 m.DetectedContentHint.IndexOf("Stomped PE", StringComparison.OrdinalIgnoreCase) >= 0));
+            if (injectedPeRegions > 0)
+            {
+                info.RiskIndicators.Add(
+                    $"[HIGH] {injectedPeRegions} unbacked private executable region(s) contain an MZ/PE header (strong reflective DLL / manual-mapping indicator)");
             }
 
             int rwxPrivate = info.MemoryAnomalies.Count(m => m.MemoryType == "MEM_PRIVATE" && m.Protection.Contains("RWX"));

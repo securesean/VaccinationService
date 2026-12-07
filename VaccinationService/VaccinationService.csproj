@@ -66,7 +66,6 @@
     <Compile Include="MutexAndPipeDecoyManager.cs" />
     <Compile Include="NamedPipeNotificationServer.cs" />
     <Compile Include="NetworkIsolationManager.cs" />
-    <Compile Include="ProcessForensicsService.cs" />
     <Compile Include="ProjectInstaller.cs">
       <SubType>Component</SubType>
     </Compile>

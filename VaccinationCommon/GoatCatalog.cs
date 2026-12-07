@@ -322,18 +322,22 @@ namespace VaccinationCommon
                 ProductVersion = "1.0",
                 IconAccentHex = "#805AD5"
             });
+            // Disabled by default: Windows 11 24H2+ sysmain.sdb contains an AppCompat hard block
+            // ({bb1631a8-d188-44e9-9998-be14c18ab24c}) matching SbieCtrl.exe with CompanyName="*Sandboxie*"
+            // and binary ProductVersion <= 5.68.0.65535, causing Program Compatibility Assistant (pcaui.exe)
+            // to block execution on launch. See docs/pca-sbiectrl-analysis/ for full analysis.
             AddCore(new GoatProfile
             {
                 ExecutableName = "SbieCtrl.exe",
                 Subdirectory = "Sandboxie",
-                Enabled = true,
-                WindowTitle = "Sandboxie Control",
-                WindowClass = "SandboxieControlWndClass",
-                FileDescription = "Sandboxie Control",
-                ProductName = "Sandboxie",
-                CompanyName = "Sandboxie-Plus",
-                FileVersion = "5.68.0.0",
-                ProductVersion = "5.68",
+                Enabled = false,
+                // WindowTitle = "Sandboxie Control",
+                // WindowClass = "SandboxieControlWndClass",
+                // FileDescription = "Sandboxie Control",
+                // ProductName = "Sandboxie",
+                // CompanyName = "Sandboxie-Plus",
+                // FileVersion = "5.68.0.0",
+                // ProductVersion = "5.68",
                 IconAccentHex = "#D69E2E"
             });
 

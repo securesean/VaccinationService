@@ -48,6 +48,23 @@ namespace VaccinationService.Tests
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool DestroyIcon(IntPtr hIcon);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr VirtualAlloc(IntPtr lpAddress, UIntPtr dwSize, uint flAllocationType, uint flProtect);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool VirtualFree(IntPtr lpAddress, UIntPtr dwSize, uint dwFreeType);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool VirtualProtect(IntPtr lpAddress, UIntPtr dwSize, uint flNewProtect, out uint lpflOldProtect);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr LoadLibraryW(string lpLibFileName);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)]
+        private static extern IntPtr GetProcAddress(IntPtr hModule, string procName);
+
         private static long GetWindowExStyle(IntPtr hWnd)
         {
             return IntPtr.Size == 8 ? GetWindowLongPtr64(hWnd, GWL_EXSTYLE).ToInt64() : GetWindowLong32(hWnd, GWL_EXSTYLE);
@@ -76,6 +93,10 @@ namespace VaccinationService.Tests
             RunTest("ToastButtonsAndIconsXmlGeneration", TestToastActionsAndIcons);
             RunTest("ServiceInstallAndUninstallFileOperations", TestServiceInstallAndUninstall);
             RunTest("ProcessForensicsInspectSuspendDumpAndTerminate", () => TestProcessForensics(goatTemplate));
+            RunTest("PeForensicAnalysisPdbAndStrings", TestPeForensicAnalysisAndStrings);
+            RunTest("LiveHookScannerAndMemoryHexDump", TestLiveHookScannerAndMemoryHexDump);
+            RunTest("ProcessInfoFormIconAndTabs", TestProcessInfoFormIconAndTabs);
+            RunTest("CliScanByPidAndPeFile", () => TestCliScanByPidAndPeFile(goatTemplate));
             RunTest("EndToEndServiceKillRespawnAndGamingMode", () => TestEndToEndService(goatTemplate));
 
             Console.WriteLine($"\n=== Results: {_passed} passed, {_failed} failed ===");
@@ -149,6 +170,8 @@ namespace VaccinationService.Tests
                 if (g.Enabled) enabledGoats++;
             }
             Assert(enabledGoats >= 20 && enabledGoats <= 50, $"Default enabled goat count should stay resource-friendly (20-50), got {enabledGoats}");
+            var sbieGoat = original.Goats.Find(g => string.Equals(g.ExecutableName, "SbieCtrl.exe", StringComparison.OrdinalIgnoreCase));
+            Assert(sbieGoat != null && !sbieGoat.Enabled, "SbieCtrl.exe should remain in catalog but be disabled by default due to Windows 11 24H2+ PCA hard block");
             Assert(uniqueGoats.Contains("sample.exe") && uniqueGoats.Contains("AgentSimulator.exe") && uniqueGoats.Contains("BehaviorDumper.exe") &&
                    uniqueGoats.Contains("VBoxService.exe") && uniqueGoats.Contains("vmtoolsd.exe") && uniqueGoats.Contains("ImmunityDebugger.exe") &&
                    uniqueGoats.Contains("CSFalconService.exe") && uniqueGoats.Contains("Tanium.exe") && uniqueGoats.Contains("avp.exe") &&
@@ -813,7 +836,7 @@ namespace VaccinationService.Tests
                 Assert(target != null, "Failed to start test suspect process");
                 Thread.Sleep(250);
 
-                // 1. InspectProcess: verify SHA-256, Process Tree, Modules, Risk Indicators
+                // 1. InspectProcess: verify SHA-256, Process Tree, Modules, Risk Indicators, Hook Scan, Memory Hex Dump
                 var report = ProcessForensicsService.InspectProcess(target.Id, sampleExe);
                 Assert(report.Pid == target.Id, "Inspected PID mismatch");
                 Assert(report.IsStillRunning, "Target process should be reported as running");
@@ -821,6 +844,12 @@ namespace VaccinationService.Tests
                 Assert(report.ProcessTree.Count >= 1, "Process tree should include at least the target process");
                 Assert(report.Modules.Count >= 1, "Loaded modules list should not be empty");
                 Assert(report.RiskIndicators.Count >= 1, "Risk indicators should be populated");
+                Assert(report.PeSections != null && report.PeSections.Count >= 1, "PE sections should be parsed");
+                Assert(report.HookScanExecuted && report.HookScanModuleCount >= 1, "Hook scan should execute on running process");
+                foreach (var mem in report.MemoryAnomalies)
+                {
+                    Assert(!string.IsNullOrEmpty(mem.StartingBytesHex), $"Memory anomaly at {mem.BaseAddressHex} should include starting hex bytes");
+                }
 
                 // 2. SuspendAndDumpProcess: freeze process and verify valid MDMP minidump written
                 var dumpRes = ProcessForensicsService.SuspendAndDumpProcess(target.Id, dumpsDir);
@@ -851,6 +880,357 @@ namespace VaccinationService.Tests
                     try { Directory.Delete(tempDir, true); break; }
                     catch { Thread.Sleep(150); }
                 }
+            }
+        }
+
+        private static void TestPeForensicAnalysisAndStrings()
+        {
+            // Craft a minimal valid PE32+ image in memory with suspicious traits:
+            //   - Blanked TimeDateStamp (0x00000000)
+            //   - Section 0: "UPX0" with VirtualSize=65536, RawSize=0, RWX (packer + virtual/raw mismatch + RWX)
+            //   - Section 1: ".text" with CodeView RSDS Debug Directory pointing to a PDB path,
+            //                plus embedded ASCII and UTF-16LE Unicode strings
+            byte[] pe = new byte[0x1200];
+            pe[0] = 0x4D; pe[1] = 0x5A; // MZ
+            BitConverter.GetBytes(0x80).CopyTo(pe, 0x3C); // e_lfanew = 0x80
+
+            int peOff = 0x80;
+            pe[peOff] = 0x50; pe[peOff + 1] = 0x45; // PE\0\0
+            BitConverter.GetBytes((ushort)0x8664).CopyTo(pe, peOff + 4); // Machine = AMD64
+            BitConverter.GetBytes((ushort)2).CopyTo(pe, peOff + 6);      // NumberOfSections = 2
+            BitConverter.GetBytes(0u).CopyTo(pe, peOff + 8);             // TimeDateStamp = 0 (blanked!)
+            BitConverter.GetBytes((ushort)240).CopyTo(pe, peOff + 20);   // SizeOfOptionalHeader = 240 (PE32+)
+            BitConverter.GetBytes((ushort)0x0022).CopyTo(pe, peOff + 22);// Executable image
+
+            int optOff = peOff + 24;
+            BitConverter.GetBytes((ushort)0x20B).CopyTo(pe, optOff);      // Magic = PE32+
+            BitConverter.GetBytes(0x11000u).CopyTo(pe, optOff + 16);      // AddressOfEntryPoint = 0x11000 (.text)
+            BitConverter.GetBytes(0x20000u).CopyTo(pe, optOff + 56);      // SizeOfImage
+            BitConverter.GetBytes(0x400u).CopyTo(pe, optOff + 60);        // SizeOfHeaders
+            BitConverter.GetBytes(16u).CopyTo(pe, optOff + 108);          // NumberOfRvaAndSizes = 16
+
+            // DataDirectory[6] (Debug) -> RVA 0x11000 (file offset 0x400), Size 28
+            int debugDirEntry = optOff + 112 + (6 * 8);
+            BitConverter.GetBytes(0x11000u).CopyTo(pe, debugDirEntry);
+            BitConverter.GetBytes(28u).CopyTo(pe, debugDirEntry + 4);
+
+            // Section 0: UPX0 (VirtualSize=65536, RawSize=0, RWX)
+            int sec0 = optOff + 240;
+            Encoding.ASCII.GetBytes("UPX0").CopyTo(pe, sec0);
+            BitConverter.GetBytes(0x10000u).CopyTo(pe, sec0 + 8);         // VirtualSize = 65536
+            BitConverter.GetBytes(0x1000u).CopyTo(pe, sec0 + 12);         // VirtualAddress = 0x1000
+            BitConverter.GetBytes(0u).CopyTo(pe, sec0 + 16);              // SizeOfRawData = 0
+            BitConverter.GetBytes(0u).CopyTo(pe, sec0 + 20);              // PointerToRawData = 0
+            BitConverter.GetBytes(0xE0000080u).CopyTo(pe, sec0 + 36);     // R | W | X
+
+            // Section 1: .text (VirtualSize=0x1000, VirtualAddress=0x11000, RawSize=0xE00, RawPtr=0x400, R-X)
+            int sec1 = sec0 + 40;
+            Encoding.ASCII.GetBytes(".text").CopyTo(pe, sec1);
+            BitConverter.GetBytes(0x1000u).CopyTo(pe, sec1 + 8);
+            BitConverter.GetBytes(0x11000u).CopyTo(pe, sec1 + 12);
+            BitConverter.GetBytes(0xE00u).CopyTo(pe, sec1 + 16);
+            BitConverter.GetBytes(0x400u).CopyTo(pe, sec1 + 20);
+            BitConverter.GetBytes(0x60000020u).CopyTo(pe, sec1 + 36);     // R | X
+
+            // IMAGE_DEBUG_DIRECTORY at file offset 0x400 (RVA 0x11000)
+            string expectedPdb = "D:\\Builds\\TestSample." + "pdb";
+            byte[] pdbBytes = Encoding.UTF8.GetBytes(expectedPdb + "\0");
+            int cvFileOff = 0x440;
+            BitConverter.GetBytes(2u).CopyTo(pe, 0x400 + 12);                       // Type = CODEVIEW (2)
+            BitConverter.GetBytes((uint)(24 + pdbBytes.Length)).CopyTo(pe, 0x400 + 16);
+            BitConverter.GetBytes(0x11040u).CopyTo(pe, 0x400 + 20);                 // AddressOfRawData
+            BitConverter.GetBytes((uint)cvFileOff).CopyTo(pe, 0x400 + 24);          // PointerToRawData
+
+            // CodeView RSDS record at 0x440
+            BitConverter.GetBytes(0x53445352u).CopyTo(pe, cvFileOff);               // 'R','S','D','S'
+            pdbBytes.CopyTo(pe, cvFileOff + 24);
+
+            // Embed distinct ASCII and UTF-16LE Unicode strings
+            Encoding.ASCII.GetBytes("SuspiciousC2Endpoint_ASCII_99").CopyTo(pe, 0x600);
+            Encoding.Unicode.GetBytes("SuspiciousPayload_UNICODE_77").CopyTo(pe, 0x700);
+
+            var analysis = PeForensicAnalyzer.AnalyzeBytes(pe);
+            Assert(analysis.IsValidPe, "Crafted PE32+ should parse as valid PE");
+            AssertEqual("PE32+ (x64)", analysis.Architecture, "PE Architecture");
+            AssertEqual(expectedPdb, analysis.PdbPath, "Extracted PDB path");
+            Assert(analysis.Sections.Count == 2, $"Expected 2 PE sections, got {analysis.Sections.Count}");
+            Assert(analysis.Anomalies.Exists(a => a.IndexOf("Blanked-out compile timestamp", StringComparison.OrdinalIgnoreCase) >= 0),
+                "Expected blanked compile timestamp anomaly");
+            Assert(analysis.Anomalies.Exists(a => a.IndexOf("0 physical raw bytes", StringComparison.OrdinalIgnoreCase) >= 0),
+                "Expected virtual vs physical raw size mismatch anomaly");
+            Assert(analysis.Anomalies.Exists(a => a.IndexOf("WRITABLE and EXECUTABLE", StringComparison.OrdinalIgnoreCase) >= 0),
+                "Expected RWX section header anomaly");
+            Assert(analysis.Anomalies.Exists(a => a.IndexOf("UPX0", StringComparison.OrdinalIgnoreCase) >= 0),
+                "Expected packer section name anomaly");
+
+            // Verify ASCII & Unicode string extraction
+            var strings = PeForensicAnalyzer.ExtractStringsFromBytes(pe, minLength: 4);
+            Assert(strings.Exists(s => !s.IsUnicode && s.Value.Contains("SuspiciousC2Endpoint_ASCII_99")),
+                "ASCII string should be extracted");
+            Assert(strings.Exists(s => s.IsUnicode && s.Value.Contains("SuspiciousPayload_UNICODE_77")),
+                "UTF-16LE Unicode string should be extracted");
+
+            // Verify memory classification & hex dump formatter
+            string peHint = PeForensicAnalyzer.ClassifyMemoryBytes(pe, pe.Length);
+            Assert(peHint != null && peHint.Contains("PE Image"), $"Expected PE Image hint, got '{peHint}'");
+            string hexCompact = PeForensicAnalyzer.BytesToCompactHex(pe, 64);
+            string dump = PeForensicAnalyzer.FormatHexDumpFromHexString(hexCompact, "0x0000000010000000");
+            Assert(dump.Contains("4D 5A") && dump.Contains("|MZ"), "Hex dump should show MZ bytes and ASCII sidebar");
+        }
+
+        private static void TestLiveHookScannerAndMemoryHexDump()
+        {
+            const uint MEM_COMMIT = 0x1000;
+            const uint MEM_RESERVE = 0x2000;
+            const uint MEM_RELEASE = 0x8000;
+            const uint PAGE_EXECUTE_READWRITE = 0x40;
+
+            int selfPid = Process.GetCurrentProcess().Id;
+
+            // 1. Allocate a private RWX page containing a synthetic MZ + PE\0\0 header and verify hex dump + PE detection
+            IntPtr rwxMem = VirtualAlloc(IntPtr.Zero, (UIntPtr)4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+            Assert(rwxMem != IntPtr.Zero, "VirtualAlloc RWX test page failed");
+
+            IntPtr hWinHttp = LoadLibraryW("winhttp.dll");
+            IntPtr fnAddr = hWinHttp != IntPtr.Zero ? GetProcAddress(hWinHttp, "WinHttpCheckPlatform") : IntPtr.Zero;
+            byte[] origPrologue = new byte[5];
+            bool patchedFn = false;
+            uint oldProt = 0;
+
+            try
+            {
+                byte[] fakePe = new byte[256];
+                fakePe[0] = 0x4D; fakePe[1] = 0x5A; // MZ
+                BitConverter.GetBytes(0x80).CopyTo(fakePe, 0x3C);
+                Encoding.ASCII.GetBytes("This program cannot be run in DOS mode").CopyTo(fakePe, 0x4E);
+                fakePe[0x80] = 0x50; fakePe[0x81] = 0x45; // PE\0\0
+                Marshal.Copy(fakePe, 0, rwxMem, fakePe.Length);
+
+                // 2. Temporarily apply a real 5-byte inline JMP hook (E9 00 00 00 00) to winhttp.dll!WinHttpCheckPlatform
+                if (fnAddr != IntPtr.Zero)
+                {
+                    Marshal.Copy(fnAddr, origPrologue, 0, 5);
+                    if (VirtualProtect(fnAddr, (UIntPtr)16, PAGE_EXECUTE_READWRITE, out oldProt))
+                    {
+                        byte[] hookBytes = { 0xE9, 0x00, 0x00, 0x00, 0x00 };
+                        Marshal.Copy(hookBytes, 0, fnAddr, 5);
+                        patchedFn = true;
+                    }
+                }
+
+                var info = ProcessForensicsService.InspectProcess(selfPid, System.Reflection.Assembly.GetExecutingAssembly().Location);
+                Assert(info.HookScanExecuted, "Hook scan should have executed");
+
+                if (patchedFn)
+                {
+                    bool foundInlineHook = info.DetectedHooks.Exists(h =>
+                        string.Equals(h.ModuleName, "winhttp.dll", StringComparison.OrdinalIgnoreCase) &&
+                        h.FunctionName.IndexOf("WinHttpCheckPlatform", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                        h.HookType.Contains("Inline Hook"));
+                    Assert(foundInlineHook, "ProcessHookScanner did not detect the inline JMP hook placed on winhttp.dll!WinHttpCheckPlatform");
+                    Assert(info.RiskIndicators.Exists(r => r.StartsWith("[HIGH]") && r.Contains("hook(s)")),
+                        "RiskIndicators should include [HIGH] hook indicator when inline hook is detected");
+                }
+
+                // Verify at least one RWX anomaly has starting hex bytes captured (and our MZ/PE page if within scan cap)
+                Assert(info.MemoryAnomalies.Count > 0, "Expected at least one RWX memory anomaly");
+                Assert(info.MemoryAnomalies.Exists(m => !string.IsNullOrEmpty(m.StartingBytesHex)),
+                    "Memory anomalies must capture StartingBytesHex");
+            }
+            finally
+            {
+                if (patchedFn && fnAddr != IntPtr.Zero)
+                {
+                    Marshal.Copy(origPrologue, 0, fnAddr, 5);
+                    VirtualProtect(fnAddr, (UIntPtr)16, oldProt, out _);
+                }
+                if (rwxMem != IntPtr.Zero)
+                {
+                    VirtualFree(rwxMem, UIntPtr.Zero, MEM_RELEASE);
+                }
+            }
+        }
+
+        private static void TestProcessInfoFormIconAndTabs()
+        {
+            string expectedPdb = "C:\\Symbols\\SampleMalware." + "pdb";
+            var sampleInfo = new ProcessForensicInfo
+            {
+                Pid = 12345,
+                ParentPid = 4321,
+                ProcessName = "suspect.exe",
+                IsStillRunning = true,
+                Sha256 = new string('a', 64),
+                PdbPath = expectedPdb,
+                PeArchitecture = "PE32+ (x64)",
+                PeCompileTimestampUtc = "0x00000000 (Blanked / Zeroed)",
+                HookScanExecuted = true,
+                HookScanModuleCount = 12,
+                RiskIndicators = new List<string>
+                {
+                    "[HIGH] PE Header: Blanked-out compile timestamp (0x00000000)",
+                    "[HIGH] 1 in-memory hook(s) / patch(es) detected (pe-sieve scan): Inline Hook in ntdll.dll!EtwEventWrite"
+                },
+                DetectedHooks = new List<HookFindingInfo>
+                {
+                    new HookFindingInfo
+                    {
+                        ModuleName = "ntdll.dll",
+                        FunctionName = "EtwEventWrite",
+                        HookType = "Function Patch (Early RET / Bypass)",
+                        AddressHex = "0x7FF000123456",
+                        OriginalBytesHex = "4C 8B DC 48 83 EC 58",
+                        PatchedBytesHex = "C3 8B DC 48 83 EC 58",
+                        Details = "Function Patch (Early RET / Bypass) detected in ntdll.dll!EtwEventWrite"
+                    }
+                },
+                MemoryAnomalies = new List<MemoryAnomalyInfo>
+                {
+                    new MemoryAnomalyInfo
+                    {
+                        BaseAddressHex = "0x000001A200000000",
+                        RegionSize = 65536,
+                        MemoryType = "MEM_PRIVATE",
+                        Protection = "PAGE_EXECUTE_READWRITE (RWX)",
+                        Reason = "[PE Image (MZ + PE\\0\\0 header)] RWX private memory",
+                        StartingBytesHex = "4D5A90000300000004000000FFFF0000",
+                        DetectedContentHint = "PE Image (MZ + PE\\0\\0 header)"
+                    }
+                },
+                FallbackStrings = new List<PeStringEntry>
+                {
+                    new PeStringEntry { FileOffset = 0x100, IsUnicode = false, Value = "http://example.invalid/beacon" },
+                    new PeStringEntry { FileOffset = 0x200, IsUnicode = true, Value = "Software\\Microsoft\\Windows\\CurrentVersion\\Run" }
+                }
+            };
+
+            using (var form = new VaccinationNotifier.ProcessInfoForm(sampleInfo, null, null))
+            {
+                Assert(form.Icon != null, "ProcessInfoForm must have a non-null window Icon");
+                Assert(form.ShowIcon, "ProcessInfoForm.ShowIcon must be true");
+
+                string overview = form.BuildOverviewText();
+                Assert(overview.Contains(expectedPdb), "Overview tab text must include PDB path");
+                Assert(overview.Contains("EtwEventWrite"), "Overview tab text must include detected hook details");
+
+                // Verify tab pages include Overview, Memory / Injection Scan, and Strings
+                var tabControl = FindControlRecursive<System.Windows.Forms.TabControl>(form);
+                Assert(tabControl != null, "ProcessInfoForm should contain a TabControl");
+                var tabTitles = new List<string>();
+                foreach (System.Windows.Forms.TabPage page in tabControl.TabPages)
+                    tabTitles.Add(page.Text);
+
+                Assert(tabTitles.Exists(t => t.StartsWith("Overview", StringComparison.Ordinal)), "Overview tab missing");
+                Assert(tabTitles.Exists(t => t.StartsWith("Memory / Injection Scan", StringComparison.Ordinal)), "Memory / Injection Scan tab missing");
+                Assert(tabTitles.Exists(t => t.StartsWith("Strings", StringComparison.Ordinal)), "Strings tab missing");
+            }
+        }
+
+        private static T FindControlRecursive<T>(System.Windows.Forms.Control root) where T : System.Windows.Forms.Control
+        {
+            if (root is T match) return match;
+            foreach (System.Windows.Forms.Control child in root.Controls)
+            {
+                var found = FindControlRecursive<T>(child);
+                if (found != null) return found;
+            }
+            return null;
+        }
+
+        private static void TestCliScanByPidAndPeFile(string goatTemplate)
+        {
+            // 1. Verify ScanCliOptions argument parsing
+            var pidOpts = ScanCliOptions.Parse(new[] { "--scan-pid", "4242", "--json" });
+            Assert(pidOpts.IsScanRequested && pidOpts.TargetPid == 4242 && pidOpts.OutputJson && pidOpts.TargetFilePath == null,
+                "--scan-pid 4242 --json parsing failed");
+
+            var pidInline = ScanCliOptions.Parse(new[] { "--pid=1337", "--no-service" });
+            Assert(pidInline.TargetPid == 1337 && pidInline.BypassServiceIpc, "--pid=1337 --no-service parsing failed");
+
+            var fileOpts = ScanCliOptions.Parse(new[] { "--scan-file", goatTemplate, "--gui" });
+            Assert(fileOpts.IsScanRequested && fileOpts.TargetPid == null && fileOpts.LaunchGui,
+                "--scan-file --gui parsing failed");
+            AssertEqual(goatTemplate, fileOpts.TargetFilePath, "Parsed --scan-file path");
+
+            var autoPid = ScanCliOptions.Parse(new[] { "--scan", "9876" });
+            Assert(autoPid.TargetPid == 9876 && autoPid.TargetFilePath == null, "--scan <pid> auto-detect failed");
+
+            var autoFile = ScanCliOptions.Parse(new[] { "--scan", goatTemplate });
+            Assert(autoFile.TargetPid == null && string.Equals(autoFile.TargetFilePath, goatTemplate, StringComparison.OrdinalIgnoreCase),
+                "--scan <file> auto-detect failed");
+
+            // Invalid / conflicting CLI flags must throw ArgumentException
+            bool threwBadPid = false;
+            try { ScanCliOptions.Parse(new[] { "--scan-pid", "not_a_number" }); }
+            catch (ArgumentException) { threwBadPid = true; }
+            Assert(threwBadPid, "Non-numeric --scan-pid must throw ArgumentException");
+
+            bool threwBoth = false;
+            try { ScanCliOptions.Parse(new[] { "--scan-pid", "1234", "--scan-file", goatTemplate }); }
+            catch (ArgumentException) { threwBoth = true; }
+            Assert(threwBoth, "Combining --scan-pid and --scan-file must throw ArgumentException");
+
+            // Verify ServiceInstallManager.ParseAction recognizes Scan and rejects Install+Scan
+            Assert(ServiceInstallManager.ParseAction(new[] { "--scan-pid", "1234" }) == ServiceCliAction.Scan,
+                "ServiceInstallManager should parse --scan-pid as Scan");
+            Assert(ServiceInstallManager.ParseAction(new[] { "--scan-file", goatTemplate }) == ServiceCliAction.Scan,
+                "ServiceInstallManager should parse --scan-file as Scan");
+
+            bool threwInstallScan = false;
+            try { ServiceInstallManager.ParseAction(new[] { "-Install", "--scan-pid", "1234" }); }
+            catch (ArgumentException) { threwInstallScan = true; }
+            Assert(threwInstallScan, "Combining -Install with --scan-pid must throw ArgumentException");
+
+            // 2. Verify ProcessForensicsService.InspectFile + ProcessInfoForm static file mode
+            var fileInfo = ProcessForensicsService.InspectFile(goatTemplate);
+            Assert(fileInfo.Pid == 0 && !fileInfo.IsStillRunning, "Static file scan should have Pid=0 and IsStillRunning=false");
+            Assert(!string.IsNullOrWhiteSpace(fileInfo.Sha256) && fileInfo.Sha256.Length == 64, "Static file scan must compute SHA-256");
+            Assert(fileInfo.PeSections != null && fileInfo.PeSections.Count >= 1, "Static file scan must parse PE sections");
+            Assert(fileInfo.RiskIndicators != null && fileInfo.RiskIndicators.Count >= 1, "Static file scan must compute RiskIndicators");
+
+            using (var form = new VaccinationNotifier.ProcessInfoForm(fileInfo, null, null))
+            {
+                Assert(form.Text.Contains("PE File Investigation"), $"Expected static file title, got '{form.Text}'");
+                string overview = form.BuildOverviewText();
+                Assert(overview.Contains("Static PE File Scan"), "Overview should indicate static PE file scan mode");
+                Assert(overview.Contains(fileInfo.Sha256), "Overview should display file SHA-256");
+            }
+
+            // 3. End-to-end CLI execution of VaccinationService.exe --scan-file and --scan-pid --json
+            string svcExe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "VaccinationService.exe");
+            Assert(File.Exists(svcExe), $"VaccinationService.exe not found at '{svcExe}'");
+
+            using (var pFile = Process.Start(new ProcessStartInfo
+            {
+                FileName = svcExe,
+                Arguments = $"--scan-file \"{goatTemplate}\"",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            }))
+            {
+                string stdout = pFile.StandardOutput.ReadToEnd();
+                Assert(pFile.WaitForExit(15000) && pFile.ExitCode == 0, "VaccinationService.exe --scan-file failed");
+                Assert(stdout.Contains("Analyst Indicators") && stdout.Contains(fileInfo.Sha256) && stdout.Contains("PDB Path:"),
+                    "CLI --scan-file output missing expected forensic report sections");
+            }
+
+            int selfPid = Process.GetCurrentProcess().Id;
+            using (var pPid = Process.Start(new ProcessStartInfo
+            {
+                FileName = svcExe,
+                Arguments = $"--scan-pid {selfPid} --json",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            }))
+            {
+                string stdout = pPid.StandardOutput.ReadToEnd();
+                Assert(pPid.WaitForExit(20000) && pPid.ExitCode == 0, "VaccinationService.exe --scan-pid --json failed");
+                Assert(stdout.Contains($"\"Pid\":{selfPid}") && stdout.Contains("\"HookScanExecuted\":true"),
+                    "CLI --scan-pid --json output missing expected PID and hook scan JSON fields");
             }
         }
 

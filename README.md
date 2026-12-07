@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Platform: Windows 10/11" />
   <img src="https://img.shields.io/badge/.NET%20Framework-4.8-512BD4?style=for-the-badge&logo=dotnet&logoColor=white" alt=".NET Framework 4.8" />
   <img src="https://img.shields.io/badge/NuGet%20Dependencies-Zero%20(Offline%20Build)-10B981?style=for-the-badge" alt="Zero NuGet Dependencies" />
-  <img src="https://img.shields.io/badge/Automated%20Tests-15%20Passing-22C55E?style=for-the-badge" alt="15 Automated Tests Passing" />
+  <img src="https://img.shields.io/badge/Automated%20Tests-19%20Passing-22C55E?style=for-the-badge" alt="19 Automated Tests Passing" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-F59E0B?style=for-the-badge" alt="License: MIT" /></a>
 </p>
 
@@ -21,6 +21,7 @@
 - [Overview](#overview)
 - [How It Works (Architecture)](#how-it-works-architecture)
 - [Real-Time Alerts & Process Investigation UI](#real-time-alerts--process-investigation-ui)
+- [On-Demand Forensic CLI Scanning (PID or PE File)](#on-demand-forensic-cli-scanning-pid-or-pe-file)
 - [Defense Layers & Incident-Response Features](#defense-layers--incident-response-features)
 - [Quick Build & Portable Deployment](#quick-build--portable-deployment)
 - [Alternative Installation & Uninstall Options](#alternative-installation--uninstall-options)
@@ -86,11 +87,71 @@ Whenever a decoy process is killed, a tripwire pipe or port is probed, or a hone
   <img src="assets/alert.png" alt="VaccinationService native Windows Toast alert showing decoy kill attribution and incident-response buttons" width="360" />
 </p>
 
-Clicking **VT** on any alert immediately opens a VirusTotal SHA-256 lookup in your browser and launches the built-in **VaccinationService Process Investigation** window—displaying automated Analyst Indicators (unsigned executable, RWX `MEM_PRIVATE` / `MEM_IMAGE` injection regions, unsigned loaded modules), process tree, loaded DLLs, active TCP connections, and one-click **Suspend & Dump Memory** / **Terminate Process** response buttons:
+Clicking **VT** on any alert (or running an on-demand CLI scan) immediately opens a VirusTotal SHA-256 lookup and launches the built-in **VaccinationService Process Investigation** window, featuring:
+
+- **Automated Analyst Indicators** at the top of the window:
+  - **PE Header Suspicious Traits**: blanked-out (`0x00000000` / `0xFFFFFFFF`) or forged compile timestamps, virtual vs. physical section size anomalies (e.g., `0` raw bytes with large virtual size), `RWX` PE section headers, known packer/protector section names (`UPX0`, `.vmp0`, `.themida`, `.aspack`, etc.), high section entropy, abnormal entry points, missing native import tables, and large unsigned overlays.
+  - **`pe-sieve`-Style In-Memory Hook Detection**: compares loaded modules in process memory against their on-disk PE files (applying `.reloc` base relocations and excluding IAT/LoadConfig) to flag inline function hooks (`JMP`/`CALL`/trampolines), AMSI/ETW `RET` bypass patches, IAT redirections to unbacked/non-Windows memory, and PE header stomping.
+  - **Signature, Memory & Module Triage**: unsigned/invalid Authenticode status, injected `MZ`/`PE` headers in private executable memory, `RWX` `MEM_PRIVATE`/`MEM_IMAGE` regions, user-writable staging paths, unsigned non-Windows modules, and active non-loopback TCP connections.
+- **Overview Tab**: full process/token details, Authenticode signer, **CodeView PDB path** (when present), PE architecture, compile timestamp, PE section table (virtual vs. raw sizes, entropy, permissions), and detailed hook findings (disk vs. memory bytes).
+- **Memory / Injection Scan Tab**: lists suspicious `RWX` and unbacked executable memory regions alongside a live **Starting Bytes (Hex / ASCII)** preview column and a split-pane **256-byte Hex + ASCII Dump** viewer (with automatic detection of injected `MZ`/`PE\0\0` headers and common shellcode prologues).
+- **Strings Tab**: virtualized, real-time searchable and filterable viewer for **ASCII** and **UTF-16LE Unicode** strings extracted from the PE file (filter by substring, encoding, minimum length, and case sensitivity, with clipboard export).
+- **Process Tree, Loaded Modules, TCP Connections & Incident Response**: one-click **Suspend & Dump Memory**, **Terminate Process**, **Open VirusTotal**, and **Copy Report**.
 
 <p align="center">
-  <img src="assets/AnalysisOfProcess.png" alt="VaccinationService Process Investigation window analyzing a triggered process" width="85%" />
+  <img src="assets/AnalysisOfProcess.png" alt="VaccinationService Process Investigation Overview tab showing PE header and pe-sieve hook Analyst Indicators, PDB path, and PE section table" width="85%" />
 </p>
+
+<p align="center">
+  <img src="assets/AnalysisMemoryHexDump.png" alt="Memory / Injection Scan tab showing suspicious RWX regions with starting hex dump and MZ/PE header detection" width="85%" />
+</p>
+
+<p align="center">
+  <img src="assets/AnalysisStringsTab.png" alt="Strings tab allowing real-time search and filtering of ASCII and UTF-16LE Unicode strings extracted from the PE file" width="85%" />
+</p>
+
+---
+
+## On-Demand Forensic CLI Scanning (PID or PE File)
+
+You can run the forensic analyzer on **any arbitrary running Process ID** or **any PE file on disk** directly from PowerShell or Command Prompt—either opening the full Process Investigation UI window (`VaccinationNotifier.exe`) or printing structured triage reports to the console (`VaccinationService.exe`).
+
+### Open the Process Investigation GUI (`VaccinationNotifier.exe`)
+Works even while the system tray notifier is already running. When scanning a PID, `VaccinationNotifier.exe` queries the running LocalSystem `VaccinationService` over IPC first (for full High-Integrity / SYSTEM inspection privileges) and falls back cleanly to local inspection if the service is stopped:
+
+```powershell
+# Inspect a running process by PID in the Process Investigation window
+.\bin\VaccinationNotifier.exe --scan-pid 1234
+
+# Inspect an arbitrary PE file on disk (PE header anomalies, PDB path, Authenticode, SHA-256, Strings)
+.\bin\VaccinationNotifier.exe --scan-file "C:\path\to\sample.exe"
+
+# Smart auto-detect (positive integer -> PID, file path -> static PE scan)
+.\bin\VaccinationNotifier.exe --scan 1234
+.\bin\VaccinationNotifier.exe --scan "C:\path\to\sample.exe"
+
+# Optional: bypass VaccinationService IPC and inspect locally
+.\bin\VaccinationNotifier.exe --scan-pid 1234 --no-service
+```
+
+### Console / JSON CLI Scan (`VaccinationService.exe`)
+Ideal for headless triage, scripting, or launching the UI from an elevated terminal:
+
+```powershell
+# Print a full forensic report (Analyst Indicators, PDB, PE sections, hooks, RWX hex previews)
+.\bin\VaccinationService.exe --scan-pid 1234
+.\bin\VaccinationService.exe --scan-file "C:\path\to\sample.exe"
+.\bin\VaccinationService.exe --scan "C:\path\to\sample.exe"
+
+# Emit machine-readable JSON for automation / SIEM pipelines
+.\bin\VaccinationService.exe --scan-pid 1234 --json
+
+# Open the Process Investigation GUI window directly
+.\bin\VaccinationService.exe --scan-pid 1234 --gui
+.\bin\VaccinationService.exe --scan-file "C:\path\to\sample.exe" --gui
+```
+
+*(Flag aliases `--pid`/`-pid`, `--file`/`-file`/`--scan-pe`, `-ScanPid`, `-ScanFile`, `-Scan`, and `--flag=value` syntax are also supported.)*
 
 ---
 
@@ -105,9 +166,21 @@ Clicking **VT** on any alert immediately opens a VirusTotal SHA-256 lookup in yo
 | 5 | **Ransomware Honey-Files** | Places hidden canary documents (`!_00_canary_budget.docx`, `!_00_canary_statement.pdf`, `!_00_canary_ledger.xlsx`) with valid PDF/ZIP headers into Documents folders, monitored via `FileSystemWatcher` + periodic SHA-256 verification + optional NTFS Audit SACL (Event ID `4663`). Modified honey-files are preserved on shutdown for forensics. |
 | 6 | **Loopback Dummy Ports** | Binds strictly on `127.0.0.1` (default port `2042` Cuckoo Agent; optional `8888` Fiddler Proxy) and resolves connecting local PIDs via `GetExtendedTcpTable`. |
 | 7 | **Sysmon-First Attribution** | Uses Sysinternals Sysmon (`Event ID 10` ProcessAccess, `11`/`23`/`26` file events, `8` CreateRemoteThread) with a lightweight policy (`scripts/sysmon-vaccination-config.xml`) installed automatically by `install.ps1` (preserving existing Sysmon configs unless `-UpdateSysmonConfig` is passed). Optional ETW fallback included. |
-| 8 | **Interactive Toast Actions** | Every native Windows Toast alert includes icon action buttons: **Suspend** (`NtSuspendProcess` + full `MiniDumpWriteDump` memory dump), **Terminate** (with critical Windows process guardrails), **VT** (opens VirusTotal SHA-256 lookup + forensic Process Investigation window with Authenticode, process tree, RWX/unbacked memory scan, loaded modules, and active TCP connections), **Isolate Net** (reversible emergency Windows Firewall block), **Restore Decoy**, **Shadows**, and **Don't Show** (persistent suppression rules). |
+| 8 | **Interactive Toast Actions & Forensic Investigation UI** | Every native Windows Toast alert includes icon action buttons: **Suspend** (`NtSuspendProcess` + full `MiniDumpWriteDump` memory dump), **Terminate** (with critical Windows process guardrails), **VT** (opens VirusTotal SHA-256 lookup + forensic Process Investigation window with PE header anomaly checks, `pe-sieve`-style inline/IAT hook detection, PDB path, searchable ASCII/Unicode PE strings, RWX/unbacked memory starting hex dumps, process tree, loaded modules, and active TCP connections — also launchable on demand via `--scan-pid` / `--scan-file`), **Isolate Net** (reversible emergency Windows Firewall block), **Restore Decoy**, **Shadows**, and **Don't Show** (persistent suppression rules). |
 | 9 | **Gaming / Anti-Cheat Pause Mode** | Right-click the tray shield icon to pause decoy processes for **1 Hour** or **Indefinitely** (so anti-cheat engines like Vanguard, EAC, or BattlEye run unhindered) while keeping ransomware honey-files active. |
 | 10 | **Russian / CIS Keyboard Layout Vaccine** | Automatically adds the Russian (`ru-RU`, LANGID `0x0419`) keyboard layout during installation (preserving your existing primary input language) to deter malware that checks `GetKeyboardLayoutList()`. Pass `-SkipRussianKeyboard` to opt out, or manage CIS layouts anytime via `Manage-CisKeyboardVaccine.ps1`. |
+
+---
+## Russian Language Keyboard note (last point)
+
+The locale/keyboard/language can be checked in many different ways so I tested with 20 different methods used by various malware families and executed on a live host with the vaccine active (`GetKeyboardLayoutList` → `0x0409, 0x0419`), sadly this program's unobtrusive way of doing this only results in 5 malware families being deterred. The "Russian check" used by real malware (MITRE ATT&CK T1614.001) splits into three families — and a keyboard-layout vaccine covers exactly one of them. Out of 20 tests :
+
+| Family | Checks (API / source) | Malware using it | Result with vaccine |
+| :-- | :-- | :-- | :-- |
+| **A. Installed-layout list** | `GetKeyboardLayoutList`, native `win32u!NtUserGetKeyboardLayoutList`, reg `HKCU\Keyboard Layout\Preload`, .NET `InputLanguage.InstalledInputLanguages`, `Get-WinUserLanguageList` | SynAck, Cuba, Conficker.A, DarkSide, Zeus Panda, DEATHRANSOM | ✅ **DEFENDED** — 0x0419 appears in the list, malware exits |
+| **B. Active layout only** | `GetKeyboardLayout(0)` / `GetKeyboardLayoutName` (reads the thread's active HKL, not the list) | Clop, MarkiRAT, S-Type | ❌ Not defended — active layout stays `0x0409`; the vaccine adds layouts but doesn't activate them (switching to RU with Win+Space defeats it) |
+| **C. UI / install / locale** | `GetSystemDefaultUILanguage` (install-time, never changes), `GetUserDefaultUILanguage`, `GetSystemDefaultLangID` / `GetUserDefaultLangID`, `GetLocaleInfoEx` ISO 639/3166 codes, reg `HKLM\SYSTEM\CurrentControlSet\Control\Nls\Language\InstallLanguage`, `chcp`, `GetTextCharset` | REvil, LockBit 2.0/3.0, Maze, Ryuk, Swizzor, IcedID, SafePay, Ragnar Locker | ❌ Not defended — reads install/display settings; only Russian-installed Windows defeats this family |
+
 
 ---
 
@@ -233,7 +306,7 @@ You can test the full detection and toast alerting loop locally without installi
 
 ## Testing & Verification
 
-Run the 15-test automated unit and end-to-end integration test suite (either via `.\compile.ps1 -RunTests` or directly):
+Run the 19-test automated unit and end-to-end integration test suite (either via `.\compile.ps1 -RunTests` or directly):
 
 ```powershell
 .\VaccinationService.Tests\bin\Release\VaccinationService.Tests.exe
@@ -254,6 +327,10 @@ The suite verifies:
 - Toast XML & custom button icon generation
 - Service `-Install` / `-Uninstall` CLI parsing, `%ProgramFiles%` path resolution, file copying, and directory cleanup
 - Process forensics inspection, `NtSuspendProcess` + `MiniDumpWriteDump`, and protected-process termination guardrails
+- Static PE32/PE32+ header anomaly detection, CodeView PDB extraction, ASCII/UTF-16LE Unicode string extraction, and memory hex-dump formatting
+- Live `pe-sieve`-style inline hook detection (against a live patched Windows DLL) and RWX memory starting hex-dump capture
+- Process Investigation window icon, Overview PDB/hook rendering, Memory hex-dump pane, and Strings tab creation
+- On-demand CLI scanning (`--scan-pid`, `--scan-file`, `--scan`, `--json`, `--gui`) for both running PIDs and PE files on disk
 - Full end-to-end service kill → attribution → IPC alert → auto-respawn → Gaming/Pause Mode → Resume → Decoy File restore → clean shutdown
 
 ---
@@ -287,12 +364,12 @@ Every defense layer in `vaccines.json` can be toggled independently (`EnableDeco
 
 | Project | Type | Purpose |
 | :--- | :--- | :--- |
-| **VaccinationCommon** | Class Library (`.NET 4.8`) | Shared config (`VaccineConfig`), paths (`VaccinePaths`), bidirectional IPC DTOs (`NotificationEvent`, `IpcCommand`), symlink/ACL `SecurityHelpers`, suppression rules, pure-C# PE `RT_VERSION` stamper (`VersionResourceWriter`), and PE `RT_ICON`/`RT_GROUP_ICON` stamper (`IconResourceWriter`). |
+| **VaccinationCommon** | Class Library (`.NET 4.8`) | Shared config (`VaccineConfig`), paths (`VaccinePaths`), bidirectional IPC DTOs (`NotificationEvent`, `IpcCommand`), PE static analyzer & ASCII/Unicode string extractor (`PeForensicAnalyzer`), live process forensics & `pe-sieve`-style hook scanner (`ProcessForensicsService`, `ProcessHookScanner`), CLI scan parser (`ScanCliOptions`), symlink/ACL `SecurityHelpers`, suppression rules, pure-C# PE `RT_VERSION` stamper (`VersionResourceWriter`), and PE `RT_ICON`/`RT_GROUP_ICON` stamper (`IconResourceWriter`). |
 | **GoatExe** | WinExe (`.NET 4.8`) | Self-contained, zero-dependency decoy binary. Creates an invisible, off-screen Win32 window with the exact impersonated Window Class and Window Title passed via environment variables, then scrubs those env vars. |
-| **VaccinationService** | Windows Service / Console (`.NET 4.8`) | Orchestrates decoy processes, registry/mutex/pipe/port/honey-file decoys, Sysmon/ETW attribution, process forensics, network isolation, Gaming Mode pause/resume, `-Install`/`-Uninstall` CLI, and bidirectional Named Pipe IPC. |
-| **VaccinationNotifier** | WinForms Tray App (`.NET 4.8`) | User-land system tray companion that displays interactive native Windows 10/11 Toast Notifications, Process Investigation UI, Suppression Rules manager, and Gaming / Anti-Cheat Pause Mode controls. |
+| **VaccinationService** | Windows Service / Console (`.NET 4.8`) | Orchestrates decoy processes, registry/mutex/pipe/port/honey-file decoys, Sysmon/ETW attribution, network isolation, Gaming Mode pause/resume, `-Install`/`-Uninstall` and `--scan-pid`/`--scan-file` CLI modes, and bidirectional Named Pipe IPC. |
+| **VaccinationNotifier** | WinForms Tray App (`.NET 4.8`) | User-land system tray companion that displays interactive native Windows 10/11 Toast Notifications, Process Investigation UI (also launchable standalone via `--scan-pid`/`--scan-file`), Suppression Rules manager, and Gaming / Anti-Cheat Pause Mode controls. |
 | **Chupacabra** | Console App (`.NET 4.8`) | Test harness that inspects active decoys (Window Title, Window Class, PE metadata) and simulates malware terminating them. |
-| **VaccinationService.Tests** | Console Test Runner (`.NET 4.8`) | Automated unit and end-to-end integration test suite (15 tests). |
+| **VaccinationService.Tests** | Console Test Runner (`.NET 4.8`) | Automated unit and end-to-end integration test suite (19 tests). |
 
 ---
 
